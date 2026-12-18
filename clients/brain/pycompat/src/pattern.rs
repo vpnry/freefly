@@ -16,8 +16,10 @@
 //! - VERBOSE: whitespace and comments outside a class are dropped here.
 //! - `$` without MULTILINE: Python's also matches before a final line feed
 //!   (`(?=\n?\z)`); Rust's only at the end. `\Z` is Python's end of text (`\z`).
+//! - `\S` outside a class is anything but Python's `\s`; an atomic group
+//!   `(?>...)` reads the same in both.
 //!
-//! Anything else Python-only (backreferences, named groups, `\W`, `\S`, `\D`, `\B`)
+//! Anything else Python-only (backreferences, named groups, `\W`, `\D`, `\B`, `\S` in a class)
 //! is refused with a panic at first use, which every test hits: a new
 //! construct in the Python patterns fails the build's tests, never silently.
 //! `tests/parity.rs` compares every letter's case folding and the whole
@@ -127,7 +129,8 @@ pub fn translate(src: &str, flags: Flags) -> String {
                 out.push_str("(?");
                 i += 2;
                 match (chars.get(i), chars.get(i + 1)) {
-                    (Some(':' | '!' | '='), _) => {
+                    // `(?>...)`: an atomic group, the same in fancy-regex.
+                    (Some(':' | '!' | '=' | '>'), _) => {
                         out.push(chars[i]);
                         i += 1;
                     }
