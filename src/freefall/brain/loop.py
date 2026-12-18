@@ -103,6 +103,12 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
+# Told after an app opened in Background mode (the client said `open: app`).
+BACKGROUND_OPENED = (
+    "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
+    "may still show another app in front: that is expected. Keys and typing now go to it. Do not open it "
+    "again to bring it forward; carry on with the task, or write done if opening it was the task."
+)
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -1501,6 +1507,12 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+            if self.cfg.background and res.opened_kind == "app":
+                # Background never brings an app forward, so the next
+                # screenshot still shows the old app in front. Without this a
+                # model opened the app again and again ("switch to safari"
+                # repeated for 23 s, public benchmark).
+                self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
