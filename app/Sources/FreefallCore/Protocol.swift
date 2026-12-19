@@ -16,6 +16,7 @@ public enum EventType {
     public static let mediaFrameMeta = "media.frame.meta"
     public static let liveStart = "live.start"
     public static let liveStop = "live.stop"
+    public static let livePlayback = "live.playback"
     public static let axResult = "ax.result"
     public static let axElements = "ax.elements"
     /// The user's local memory as short planner context ("" = none).
@@ -140,8 +141,20 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// Live backends the app may start. Untested ones (the Qwen Omni stub) and
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
-    public static let appDefault = "gemini-live:gemini-live-1"
+    public struct Choice: Equatable, Identifiable, Sendable {
+        public let spec: String
+        public let label: String
+        public var id: String { spec }
+    }
+
+    public static let appDefault = "gemini-live:gemini-4-live"
     public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
+    public static let choices: [Choice] = [
+        Choice(spec: "gemini-live:gemini-4-live", label: "Gemini 4 Live"),
+        Choice(spec: "gemini-live:gemini-live-1", label: "Gemini Live 1"),
+        Choice(spec: "gemini-duplex:gemini-live-duplex-1", label: "Gemini Live Duplex 1"),
+        Choice(spec: "openai-realtime:gpt-realtime-2.1", label: "OpenAI Realtime"),
+    ]
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
@@ -240,6 +253,38 @@ public struct LiveActivity: Codable, Equatable, Sendable {
     public var who: String  // user | agent
     public var active: Bool
     public var interrupted: Bool?
+}
+
+public struct LivePlaybackState: Codable, Equatable, Sendable {
+    public var event: String
+    public var chunks_in: Int
+    public var bytes_in: Int
+    public var scheduled: Int
+    public var played: Int
+    public var active: Int
+    public var flushes: Int
+    public var restarts: Int
+    public var config_changes: Int
+    public var engine_running: Bool
+    public var node_playing: Bool
+    public var error: String?
+
+    public init(event: String, chunksIn: Int, bytesIn: Int, scheduled: Int, played: Int, active: Int,
+                flushes: Int, restarts: Int, configChanges: Int, engineRunning: Bool, nodePlaying: Bool,
+                error: String? = nil) {
+        self.event = event
+        self.chunks_in = chunksIn
+        self.bytes_in = bytesIn
+        self.scheduled = scheduled
+        self.played = played
+        self.active = active
+        self.flushes = flushes
+        self.restarts = restarts
+        self.config_changes = configChanges
+        self.engine_running = engineRunning
+        self.node_playing = nodePlaying
+        self.error = error
+    }
 }
 
 public struct AXQuery: Codable, Equatable, Sendable {

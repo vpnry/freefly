@@ -59,3 +59,18 @@ private func reportState(logDir: URL) -> (AppState, CapturePasteboard) {
     #expect(!text.contains("sk-proj-reportsecret"))
     #expect(!text.contains("Dana"), "neither the request nor the model's summary")
 }
+
+/// No socket or playback. Copying after a disconnect still explains a missing reply.
+@MainActor @Test func reportKeepsLastLiveCountsAcrossDisconnect() {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("report-\(UUID().uuidString)")
+    let (s, _) = reportState(logDir: dir)
+    #expect(!s.diagnosticReport().contains("Last Live playback"))
+    s.session = ClientSession(config: SessionConfig())
+    s.session?.startLive(provider: "fake:private-provider")
+    let line = "Last Live playback: received=0 bytes=0 scheduled=0 playedBack=0"
+    #expect(s.diagnosticReport().contains(line))
+    s.session = nil
+    let report = s.diagnosticReport()
+    #expect(report.contains(line))
+    #expect(!report.contains("private-provider"))
+}

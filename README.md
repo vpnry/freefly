@@ -7,7 +7,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/vpnry/freefly/actions/workflows/ci.yml"><img src="https://github.com/vpnry/freefly/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Windows-preview-0078D4" alt="Windows preview">
@@ -22,12 +22,14 @@
 
 Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+> This repository (**freefly**) is a fork of [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall).
+
 ## Install
 
-Version 0.3.0 (17 Dec 2026) ships for Mac, Windows and Linux. Mac: macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest).
+Version 0.3.0 (17 Dec 2026) ships for Mac, Windows and Linux. Mac: macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/vpnry/freefly/releases/latest).
 
 <p>
-  <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
+  <a href="https://github.com/vpnry/freefly/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
 </p>
 
 <p align="center">
@@ -45,7 +47,7 @@ Version 0.3.0 (17 Dec 2026) ships for Mac, Windows and Linux. Mac: macOS 14 or l
 One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
 
 ```bash
-curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
+curl -fsSL https://vpnry.github.io/freefly/install.sh | sh
 ```
 
 Homebrew is not published yet. Use the one-line installer or the DMG above.
@@ -53,7 +55,7 @@ Homebrew is not published yet. Use the one-line installer or the DMG above.
 From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-git clone https://github.com/walidboulanouar/freefall && cd freefall
+git clone https://github.com/vpnry/freefly && cd freefly
 make app                      # Python brain in .venv + Freefall.app, one command
 open app/build/Freefall.app
 ```
@@ -74,9 +76,9 @@ You can ask an AI coding agent to install Freefall. The agent can download and b
 Steps for the agent:
 
 ```bash
-curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh      # checks the SHA-256, installs Freefall.app, opens it
+curl -fsSL https://vpnry.github.io/freefly/install.sh | sh      # checks the SHA-256, installs Freefall.app, opens it
 # or, from source:
-git clone https://github.com/walidboulanouar/freefall && cd freefall && make app && open app/build/Freefall.app
+git clone https://github.com/vpnry/freefly && cd freefly && make app && open app/build/Freefall.app
 ```
 
 Steps for you, in the Freefall window that opens:
@@ -241,6 +243,8 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
+- **Troubleshooting short voice replies.** With `log_sessions = true` in `freefall.toml`, look for `live_audio` in the local session JSONL. Compare `audio_out_bytes` from the provider with `sent_bytes` written to the client socket and check `send_errors` and `reason`. An interruption can arrive after a completed turn. A successful send cannot confirm that the speakers played it. These rows contain no voice or transcript. Keep the full log private because other rows can contain typed text.
+- **On Mac**, after a short reply, use **Settings → About → Copy a report**. The `Last Live playback` line counts received, scheduled and dropped chunks in the most recent Live session. `playedBack` counts playback callbacks before a queue flush. `engineStopped` and `nodeStopped` count chunks queued while the engine or player reported being stopped. These counters stay in memory and work with session logging off. They cannot tell whether you heard the sound.
 - **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. The headless client sends no microphone audio: Live sees the screen but does not hear you, so it is for tests and benchmarks, and its optional overlay never shows Listening. To talk to Live, use the app. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
@@ -413,7 +417,9 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 
 In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
 
-To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
+For an offline macOS build, put model files in `Freefall.app/Contents/Resources/SpeechModels/<model folder>/` before signing the app. Use the folder from `MODELS` in `src/freefall/audio/local_speech.py` and keep the filenames and subfolders from Hugging Face. For example, Canary's encoder goes in `SpeechModels/canary-180m-flash-mix/encoder-model.onnx`. **Download** in Settings > Voice checks each file against the pinned SHA-256 and copies it into your model folder. Missing or invalid files fall back to Handy's cache and then Hugging Face.
+
+To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone. Removing a model leaves any copy bundled in the app intact.
 
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
@@ -553,7 +559,7 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Yes, in preview. Next to the Mac app, v0.3.0 ships a Windows installer (an MSI, not signed yet) and a Linux AppImage (X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest). On both, nothing is captured or sent before you agree to the services named. Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** Yes, in preview. Next to the Mac app, v0.3.0 ships a Windows installer (an MSI, not signed yet) and a Linux AppImage (X11 and Wayland), on the [releases page](https://github.com/vpnry/freefly/releases/latest). On both, nothing is captured or sent before you agree to the services named. Both still need more testing on real machines, so expect rough edges and please report what you find.
 
 <a id="intel-mac"></a>**Intel Mac?** Not supported, and not tested; Freefall says so plainly instead of failing. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 

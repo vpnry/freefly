@@ -6,12 +6,13 @@ from __future__ import annotations
 import importlib
 
 from ..config import split_spec
-from .agent import LIVE_PROMPT, TOOLS, LiveAgent
+from .agent import LIVE_PROMPT, TOOLS, LiveAgent, live_prompt
 from .base import PER_MINUTE, PRICES, LiveBackend, LiveEvent, Usage
 from .resolve import Found, ProviderGrounder, Resolver, match_ax
 
 __all__ = [
     "LIVE_PROMPT",
+    "live_prompt",
     "TOOLS",
     "LiveAgent",
     "LiveBackend",
@@ -28,7 +29,7 @@ __all__ = [
     "DEFAULT_LIVE",
 ]
 
-DEFAULT_LIVE = "gemini-live:gemini-live-1"
+DEFAULT_LIVE = "gemini-live:gemini-4-live"
 LIVE_VENDORS = {
     "gemini-live": "gemini",
     "gemini": "gemini",

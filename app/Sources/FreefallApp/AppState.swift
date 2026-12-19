@@ -259,6 +259,7 @@ final class AppState: ObservableObject {
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
+    @Published var voiceModel: String { didSet { defaults.set(voiceModel, forKey: "voiceModel"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
@@ -267,18 +268,21 @@ final class AppState: ObservableObject {
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName,
+                       model: voiceModel.isEmpty ? nil : voiceModel, rate: voiceRate)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
         session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        session?.setSpeech(speechSettings,
+                           key: { KeychainStore.read(account: "OPENAI_API_KEY") },
+                           geminiKey: { KeychainStore.read(account: "GEMINI_API_KEY") })
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
-    /// the picked voice. No microphone, no brain. The cloud voice sends only
-    /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
+    /// the picked voice. No microphone, no brain. Cloud voices send only this
+    /// line to OpenAI or Gemini when their key is saved; otherwise it plays on this Mac.
     static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
     var testVoice: SpeechEngine?
 
@@ -286,7 +290,9 @@ final class AppState: ObservableObject {
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
-        testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        testVoice = Speech.make(s,
+                                openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") },
+                                geminiKey: { KeychainStore.read(account: "GEMINI_API_KEY") })
         testVoice?.speak(text)
     }
 
@@ -419,7 +425,13 @@ final class AppState: ObservableObject {
     var quietSessions = false
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
-    var session: ClientSession?
+    // Keep the last counts available when a connection drops before the user copies a report.
+    private(set) var lastLivePlayback: DiagnosticReport.LivePlayback?
+    var session: ClientSession? {
+        didSet {
+            if let playback = oldValue?.livePlayback { lastLivePlayback = playback }
+        }
+    }
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
@@ -515,6 +527,7 @@ final class AppState: ObservableObject {
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
+        voiceModel = d.string(forKey: "voiceModel") ?? ""
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
@@ -925,8 +938,9 @@ final class AppState: ObservableObject {
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
-        // Read only when the cloud voice is picked; it stays in this process.
+        // Read only when a cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        cfg.geminiSpeechKey = { KeychainStore.read(account: "GEMINI_API_KEY") }
         // Push to talk's last path: Apple's speech, on this Mac only.
         cfg.onDeviceSpeech = AppleOnDeviceSpeech()
         cfg.speechLocale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
@@ -934,6 +948,7 @@ final class AppState: ObservableObject {
             cfg = Self.withoutCapture(cfg, drawOnScreen: !quietSessions)
         }
         let s = ClientSession(config: cfg, overlay: overlay)
+        if live { s.useSharedAudio((mic as? MicStreamer)?.sharedPlayback) }
         wire(s)
         status = .connecting
         session = s
@@ -1318,12 +1333,15 @@ final class AppState: ObservableObject {
         }
         if listening { stopListening() }
         mic.deviceID = chosenMicrophone
+        (mic as? MicStreamer)?.voiceProcessing = true
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
+            (mic as? MicStreamer)?.voiceProcessing = false
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
             return
         }
+        session?.useSharedAudio((mic as? MicStreamer)?.sharedPlayback)
         live = true
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
@@ -1334,11 +1352,36 @@ final class AppState: ObservableObject {
         guard live else { return }
         live = false
         liveDetail = nil
+        session?.useSharedAudio(nil)
         mic.stop()
+        (mic as? MicStreamer)?.voiceProcessing = false
         endAudioCapture()
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
+    }
+
+    func setLiveProvider(_ spec: String) {
+        let next = LiveProviders.forApp(spec)
+        guard next != liveProvider else { return }
+        let oldKeys = keyAccountsForBrain
+        liveProvider = next
+        if live && !consent.covers(recipients(includeLive: true)) {
+            endLive(notify: true)
+            wantsLive = true
+            needsDisclosure = true
+            showDisclosure()
+            return
+        }
+        if keyAccountsForBrain != oldKeys {
+            brainSettingsChanged()
+            return
+        }
+        if live, let session, status == .connected {
+            liveDetail = "Starting"
+            session.stopLive()
+            session.startLive(provider: next)
+        }
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
@@ -1354,6 +1397,7 @@ final class AppState: ObservableObject {
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
+        (mic as? MicStreamer)?.voiceProcessing = false
         session?.beginTalk()
         beginAudioCapture(requiresLive: false)
         do {

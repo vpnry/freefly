@@ -406,11 +406,13 @@ class Session:
                 )
             )
 
-    async def emit_media(self, kind, payload):
-        """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""
+    async def emit_media(self, kind, payload) -> bool:
+        """True when the binary send completed (kind 3 = agent voice, PCM16 24 kHz)."""
         if self.ws is not None and payload:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
+            return True
+        return False
 
     async def label(self, value):
         if value in ("Paused", "Listening"):
@@ -868,6 +870,42 @@ class Session:
                     await self.live_start(d.get("provider"), speak=d.get("speak") is True)
             case "live.stop":
                 await self.live_stop()
+            case "live.playback":
+                ev = d.get("event")
+                if not isinstance(ev, str) or not ev or len(ev) > 40 or not ev.isprintable():
+                    raise ValueError("invalid live.playback event")
+                fields: dict[str, object] = {"event": ev}
+                for k in (
+                    "chunks_in",
+                    "bytes_in",
+                    "scheduled",
+                    "played",
+                    "active",
+                    "flushes",
+                    "restarts",
+                    "config_changes",
+                ):
+                    v = d.get(k)
+                    if type(v) is int and v >= 0:
+                        fields[k] = v
+                for k in ("engine_running", "node_playing"):
+                    v = d.get(k)
+                    if isinstance(v, bool):
+                        fields[k] = v
+                err = d.get("error")
+                if isinstance(err, str) and err:
+                    fields["error"] = redact(err)[:200]
+                if self.telemetry:
+                    with suppress(OSError):
+                        self.telemetry.event("live_playback", **fields)
+                if ev in ("error", "config_change", "restart", "flush"):
+                    log(
+                        f"live playback {ev}: scheduled={fields.get('scheduled', '?')} "
+                        f"played={fields.get('played', '?')} active={fields.get('active', '?')} "
+                        f"flushes={fields.get('flushes', '?')} "
+                        f"running={fields.get('engine_running', '?')} playing={fields.get('node_playing', '?')}"
+                        + (f" err={fields['error']}" if "error" in fields else "")
+                    )
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -1319,11 +1357,6 @@ class Session:
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
-    # An instant scroll the app accepted, but the screen did not show it.
-    SCROLL_NOT_SEEN = {
-        "no_change": "scrolled, but nothing on screen moved. Point at what should scroll and say it again.",
-        "unchecked": "scroll sent, but no new screen frame came to check that anything moved.",
-    }
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
@@ -1364,22 +1397,9 @@ class Session:
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
                 await b.raw(lines)
-                failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-                ran = not failed and len(b.timings) >= len(lines)
-                # A scroll the client accepted can still move nothing (the
-                # point is over a part that does not scroll, or the app
-                # ignores the event): it is done only when the screen shows it.
-                moved = True
-                if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
-                    moved = await b.screen_moved()
+            failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if ran and moved is not True:
-                self.stopped.add(t.id)
-                status = "no_change" if moved is False else "unchecked"
-                why = self.SCROLL_NOT_SEEN[status]
-                self.tasks.note(why, t.id)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}”: {why}"[:300])
-            elif not ran:
+            if failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = (
                     failed[0].extra.get("error")

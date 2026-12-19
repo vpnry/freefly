@@ -19,6 +19,7 @@ import json
 import re
 import sys
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
@@ -29,19 +30,50 @@ from .. import draw
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..platforms import resolve_platform
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+
+def live_prompt(
+    platform: str | None = None,
+    *,
+    app_client: bool = False,
+    background: bool = False,
+    guide: bool = False,
+) -> str:
+    """System prompt for the Live session on the given platform and mode."""
+    plat = resolve_platform(platform)
+    device = "Windows PC" if plat == "windows" else "Linux PC" if plat == "linux" else "Mac"
+    mod = "cmd" if plat == "macos" else "ctrl"
+    open_row = ""
+    open_note = ""
+    if app_client and not guide and plat == "macos":
+        open_row = '\n    open "Name"        open "https://example.com"'
+        open_note = (
+            '\n  To open an app, folder or URL, or switch to an app, use open "Name" '
+            '(for example open "Google Chrome", open "Safari", open "Downloads"). '
+            "Never use Spotlight (cmd+space) or cmd+tab."
+        )
+    mode_note = ""
+    if guide:
+        mode_note = "\n\nMode: guide. Never call act; use draw(lines) or say(text) to show and explain."
+    elif background and plat == "macos":
+        mode_note = (
+            "\n\nMode: background. Keys go to the app you last opened or clicked in, "
+            "so system-wide shortcuts (cmd+space, cmd+tab) are refused; use open \"Name\" "
+            "to open apps (they open without stealing focus)."
+        )
+    return f"""You are Freefall, a voice and screen assistant on the user's {device}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
-  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+    type "text"        press enter         press {mod}+a       wait 300{open_row}
+  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.{open_note}
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -50,9 +82,12 @@ Tools:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"
     answer "a written answer with details"    clear
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.{mode_note}
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+
+
+LIVE_PROMPT = live_prompt()
 
 ACT_LINE_LIMIT = 12
 OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
@@ -66,7 +101,7 @@ HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 TOOLS = [
     ToolSpec(
         "act",
-        'Run Freefall command lines in order (click @"target", type "text", press KEY, scroll, wait). Use @"description" or a find ref instead of coordinates.',
+        'Run Freefall command lines in order (open "Name", click @"target", type "text", press KEY, scroll, wait). Use @"description" or a find ref instead of coordinates.',
         {
             "type": "object",
             "properties": {
@@ -126,6 +161,16 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+
+
+@dataclass
+class _AudioCounts:
+    transcript_out_chunks: int = 0
+    audio_out_chunks: int = 0
+    audio_out_bytes: int = 0
+    sent_chunks: int = 0
+    sent_bytes: int = 0
+    send_errors: int = 0
 
 
 @dataclass
@@ -313,11 +358,51 @@ class LiveAgent:
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
         self.heard_stop = False
+        self._turn_audio_chunks = 0
+        self._turn_audio_bytes = 0
+        # A benchmark can attach its own telemetry without opting into session logs.
+        log_sessions = getattr(getattr(session, "cfg", None), "log_sessions", False)
+        self._audio_counts = _AudioCounts() if log_sessions else None
+
+    def _log_audio(self, reason: str) -> None:
+        """One local record per reply or interruption. Never log PCM or transcript text."""
+        counts = self._audio_counts
+        if counts is None:
+            return
+        if reason in ("close", "turn_complete") and not (counts.audio_out_chunks or counts.transcript_out_chunks):
+            return
+        self._audio_counts = _AudioCounts()
+        t = getattr(self.s, "telemetry", None)
+        if t is not None:
+            with suppress(OSError):  # A full disk must not interrupt a reply.
+                t.event("live_audio", reason=reason, speak=self.speak, **vars(counts))
+
+    def _telemetry(self, type_: str, **fields: Any) -> None:
+        t = getattr(self.s, "telemetry", None)
+        if t is None:
+            return
+        try:
+            t.event(type_, **fields)
+        except OSError:
+            pass
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        prompt = live_prompt(
+            platform=getattr(self.s, "platform", None),
+            app_client=not getattr(self.s, "local", False),
+            background=getattr(self.s, "mode", None) == "background",
+            guide=getattr(self.s, "mode", None) == "guide",
+        )
+        await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
+        self._telemetry(
+            "live_start",
+            provider=self.backend.name,
+            speak=self.speak,
+            fps=self.backend.max_fps,
+            duplex=self.duplex,
+        )
         self.loops = [
             asyncio.create_task(self._events()),
             asyncio.create_task(self._frames()),
@@ -325,6 +410,7 @@ class LiveAgent:
         ]
 
     async def close(self) -> None:
+        was_closed = self.closed
         self.closed = True
         self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
@@ -332,7 +418,10 @@ class LiveAgent:
         for t in others:
             t.cancel()
         await asyncio.gather(*others, return_exceptions=True)
+        self._log_audio("close")
         await self.backend.close()
+        if not was_closed:
+            self._telemetry("live_stop", summary=self.summary())
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
@@ -488,22 +577,48 @@ class LiveAgent:
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
+            self._telemetry("live_transcript", role="user", chars=len(ev.text), final=bool(ev.final))
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
+            if self._audio_counts is not None:
+                self._audio_counts.transcript_out_chunks += 1
             if self.heard_stop:
                 return
             self.agent_text += ev.text
+            self._telemetry("live_transcript", role="agent", chars=len(ev.text), final=False)
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
+            counts = self._audio_counts
+            if counts is not None:
+                counts.audio_out_chunks += 1
+                counts.audio_out_bytes += len(ev.audio)
             if self.speak and not self.heard_stop:
                 now = s.clock.now()
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
-                await s.emit_media(3, ev.audio)
+                self._turn_audio_chunks += 1
+                self._turn_audio_bytes += len(ev.audio)
+                try:
+                    sent = await s.emit_media(3, ev.audio)
+                except Exception:
+                    if counts is not None:
+                        counts.send_errors += 1
+                    raise
+                if sent and counts is not None:
+                    counts.sent_chunks += 1
+                    counts.sent_bytes += len(ev.audio)
+                self._telemetry(
+                    "live_audio_out",
+                    bytes=len(ev.audio),
+                    turn_chunks=self._turn_audio_chunks,
+                    turn_bytes=self._turn_audio_bytes,
+                    media_seq=getattr(s, "media_seq", 0),
+                )
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            self._telemetry("live_activity", who="user", active=ev.active)
             if ev.active:
                 self.user_text = ""
                 if self.duplex:
@@ -511,20 +626,39 @@ class LiveAgent:
                     await self._barge_in()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
+            self._log_audio("interrupted")
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
             self.playing_until = NOT_PLAYING
             self.metrics.interrupts += 1
+            self._telemetry(
+                "live_interrupted",
+                interrupts=self.metrics.interrupts,
+                turn_audio_chunks=self._turn_audio_chunks,
+                turn_audio_bytes=self._turn_audio_bytes,
+            )
+            self._turn_audio_chunks = 0
+            self._turn_audio_bytes = 0
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            self._log_audio("turn_complete")
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
+            self._telemetry(
+                "live_turn_complete",
+                audio_chunks=self._turn_audio_chunks,
+                audio_bytes=self._turn_audio_bytes,
+                transcript_chars=len(self.agent_text),
+            )
+            self._turn_audio_chunks = 0
+            self._turn_audio_bytes = 0
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            self._telemetry("live_error", error=ev.text[:200])
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
@@ -541,7 +675,17 @@ class LiveAgent:
             self.playing_until = NOT_PLAYING
             self.agent_text = ""
             self.metrics.interrupts += 1
+            self._log_audio("barge_in")
             self.trace.append({"t": round(s.clock.now(), 3), "barge_in": True})
+            self._telemetry(
+                "live_interrupted",
+                interrupts=self.metrics.interrupts,
+                turn_audio_chunks=self._turn_audio_chunks,
+                turn_audio_bytes=self._turn_audio_bytes,
+                barge_in=True,
+            )
+            self._turn_audio_chunks = 0
+            self._turn_audio_bytes = 0
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
 
     async def _spoken_stop(self) -> None:
@@ -552,7 +696,17 @@ class LiveAgent:
         self.heard_stop = True
         self.playing_until = NOT_PLAYING
         self.agent_text = ""
+        self._log_audio("spoken_stop")
         self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})
+        self._telemetry(
+            "live_interrupted",
+            interrupts=self.metrics.interrupts,
+            turn_audio_chunks=self._turn_audio_chunks,
+            turn_audio_bytes=self._turn_audio_bytes,
+            spoken_stop=True,
+        )
+        self._turn_audio_chunks = 0
+        self._turn_audio_bytes = 0
         await s.emit("live.activity", who="agent", active=False, interrupted=True)
         await s.stop()
 
@@ -590,6 +744,12 @@ class LiveAgent:
         )
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
+        )
+        self._telemetry(
+            "live_tool",
+            name=ev.name,
+            ok=bool(result.get("ok", True)),
+            ms=round((done - t0) * 1000, 1),
         )
         await self._reply(ev, result)
 
@@ -811,7 +971,7 @@ class LiveAgent:
             "tool_calls": len(m.tool_calls),
             "usage": json.loads(json.dumps(m.usage.__dict__)),
             "cost_usd": round(m.usage.cost(self.backend.model) + mins * PER_MINUTE.get(self.backend.model, 0.0), 5),
-            "resolver": dict(self.resolver.stats),
+            "resolver": dict(self.resolver.stats) if self.resolver else {},
             "decisions": m.decisions,
             "interrupts": m.interrupts,
             "errors": m.errors[-5:],

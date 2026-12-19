@@ -29,10 +29,12 @@ public enum DiagnosticReport {
         public var lastTask: LastTask?
         /// The problem the app showed last (its own words), if any.
         public var lastProblem: String?
+        public var livePlayback: LivePlayback?
 
         public init(appVersion: String, macOS: String, macModel: String, mode: String, captureMode: String,
                     provider: String, model: String, modelKey: String, brain: String,
-                    permissions: InputReadiness.Permissions, lastTask: LastTask? = nil, lastProblem: String? = nil) {
+                    permissions: InputReadiness.Permissions, lastTask: LastTask? = nil, lastProblem: String? = nil,
+                    livePlayback: LivePlayback? = nil) {
             self.appVersion = appVersion
             self.macOS = macOS
             self.macModel = macModel
@@ -45,6 +47,7 @@ public enum DiagnosticReport {
             self.permissions = permissions
             self.lastTask = lastTask
             self.lastProblem = lastProblem
+            self.livePlayback = livePlayback
         }
     }
 
@@ -62,9 +65,27 @@ public enum DiagnosticReport {
         }
     }
 
+    /// The last Live session on this Mac. No model text, audio, device names or errors.
+    public struct LivePlayback: Equatable, Sendable {
+        public enum FlushReason: String, CaseIterable, Sendable { case interrupted, muted, escape, stopped, ended }
+
+        public var received = 0, bytes = 0, scheduled = 0, playedBack = 0, dropped = 0, startFailures = 0
+        public var engineStopped = 0, nodeStopped = 0
+        public var flushes: [FlushReason: Int] = [:]
+
+        public init() {}
+
+        var summary: String {
+            let reasons = FlushReason.allCases.map { "\($0.rawValue)=\(flushes[$0, default: 0])" }.joined(separator: " ")
+            return "received=\(received) bytes=\(bytes) scheduled=\(scheduled) playedBack=\(playedBack) "
+                + "dropped=\(dropped) startFailures=\(startFailures) "
+                + "engineStopped=\(engineStopped) nodeStopped=\(nodeStopped) flushRequests(\(reasons))"
+        }
+    }
+
     /// What the user is told before copying.
     public static let contents = "Copies the app and macOS versions, mode, model name, which permissions are on, "
-        + "whether a key is saved, the last task's state, and error lines from the brain logs, for a GitHub issue. "
+        + "whether a key is saved, the last task's state, Live playback counts and error lines from the brain logs. "
         + "No keys, no request text and nothing seen on screen."
 
     /// Lines kept from each log, newest last.
@@ -87,6 +108,7 @@ public enum DiagnosticReport {
         out.append("Screen Recording: preflight \(onOff(p.screenRecording)), frames seen \(yesNo(p.screenFramesSeen))")
         out.append("Accessibility: \(onOff(p.accessibility))")
         out.append("Microphone: \(p.microphone.rawValue)")
+        if let live = f.livePlayback { out.append("Last Live playback: \(live.summary)") }
         if let t = f.lastTask {
             out.append(String(format: "Last task: %@, %@ mode, %d steps, %.1f s", t.state, t.mode, t.steps, t.seconds))
         }

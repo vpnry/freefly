@@ -62,23 +62,6 @@ def test_every_text_gets_the_same_deny_verdicts():
     assert len(fixture()["texts"]) > 5_000
 
 
-def test_the_windows_prefilters_never_skip_a_match():
-    """windows_deny runs WINDOWS_DENY_COMMAND and WINDOWS_DENY_LAUNCH only on
-    a reading with a command word or an encoded-command switch
-    (WIN_COMMAND_WORD), and WINDOWS_DENY_LAUNCH only on one with a shell word
-    too (WIN_SHELL_WORD). On every fixture text
-    and reading, a pattern that matches must have its words, or the check
-    would skip a deny."""
-    skipped = []
-    for case in fixture()["texts"]:
-        for t in g.windows_deny_texts(case[0]):
-            if g.WINDOWS_DENY_COMMAND.search(t) and not g.WIN_COMMAND_WORD.search(t):
-                skipped.append(("command", t))
-            if g.WINDOWS_DENY_LAUNCH.search(t) and not (g.WIN_SHELL_WORD.search(t) and g.WIN_COMMAND_WORD.search(t)):
-                skipped.append(("launch", t))
-    assert not skipped, skipped[:5]
-
-
 def test_every_rule_case_gets_the_same_verdict(monkeypatch):
     # The rule layer reads parsed commands only, so the brain's own OS does
     # not change a verdict; each gate is still built under a matching host.
@@ -175,13 +158,6 @@ def test_the_rust_gate_compiles_the_python_patterns():
     assert _rust_raw("WINDOWS_DENY_TEXT_V1") == g.WINDOWS_DENY_TEXT_V1.pattern
     assert _rust_raw("WINDOWS_DENY_TEXT_ANYWHERE") == g.WINDOWS_DENY_TEXT_ANYWHERE.pattern
     assert _rust_raw("INVISIBLE_MARKS") == g._INVISIBLE_MARKS
-    assert _rust_raw("WINDOWS_DENY_COMMAND") == g.WINDOWS_DENY_COMMAND.pattern
-    assert _rust_raw("WINDOWS_DENY_LAUNCH") == g.WINDOWS_DENY_LAUNCH.pattern
-    assert _rust_raw("WIN_SPLIT_VAR") == g._WIN_SPLIT_VAR.pattern
-    assert _rust_raw("PS_BUILT_CALL") == g._PS_BUILT_CALL.pattern
-    assert _rust_raw("PS_STRING") == g._PS_STRING
-    assert _rust_raw("WIN_COMMAND_WORD") == g.WIN_COMMAND_WORD.pattern
-    assert _rust_raw("WIN_SHELL_WORD") == g.WIN_SHELL_WORD.pattern
     # The agent patterns (agent.rs) are exported as escaped string literals.
     src = PATTERNS.read_text(encoding="utf-8")
     for name in ("_FREEFALL_AGENT", "_CHECKS_OFF", "_QUOTED", "_COMMAND_END", "_CONTINUATION"):

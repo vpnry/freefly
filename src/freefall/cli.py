@@ -1531,7 +1531,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="headless",
         help="comma list: headless, overlay (the client with the companion overlay the app shows)",
     )
-    lb.add_argument("--live-provider", default="gemini-live:gemini-live-1")
+    lb.add_argument("--live-provider", default="gemini-live:gemini-4-live")
     lb.add_argument(
         "--planner", default="gemini-computer-use:gemini-3.5-flash-lite", help="provider for the planner loop"
     )

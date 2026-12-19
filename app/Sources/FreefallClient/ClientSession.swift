@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import FreefallCore
 
@@ -56,6 +57,8 @@ public struct SessionConfig {
     public var speech: SpeechSettings?
     /// The OpenAI key for the optional cloud voice, read only when it is picked.
     public var speechKey: () -> String? = { nil }
+    /// The Gemini key for the optional Gemini Live voice, read only when it is picked.
+    public var geminiSpeechKey: () -> String? = { nil }
     /// Push to talk's last speech path (OnDeviceSpeech.swift): nil = none
     /// (freefall-client). The app passes Apple's on-device recognizer.
     public var onDeviceSpeech: OnDeviceRecognizer?
@@ -122,7 +125,7 @@ public final class ClientSession {
     public var confirmCountdown: Double
     /// Live voice playback, copied from `config` so turning spoken replies off
     /// in Settings silences the session that is already open.
-    public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
+    public var speakLive: Bool { didSet { if oldValue, !speakLive { flushVoice(.muted) } } }
     public var events = SessionEvents()
     public let clock = SessionClock()
     public let executor: Executor
@@ -175,6 +178,40 @@ public final class ClientSession {
     /// counts Live alone. Read on the main thread, where brain events land.
     public var microphoneOpen: (() -> Bool)?
     lazy var voice = VoicePlayer()
+    private let playback = LivePlaybackDiagnostics()
+    /// Local counts for Copy a report, retained until the next Live start.
+    public var livePlayback: DiagnosticReport.LivePlayback? { playback.snapshot }
+    private var voiceWired = false
+
+    /// Swap `VoicePlayer` onto `MicStreamer`'s VoiceProcessingIO engine (for
+    /// hardware echo cancellation in Live mode) or back to its own engine.
+    public func useSharedAudio(_ shared: (engine: AVAudioEngine, node: AVAudioPlayerNode)?) {
+        if voiceWired {
+            voice.stop()
+            voiceWired = false
+        }
+        voice = shared.map { VoicePlayer(sharedEngine: $0.engine, sharedNode: $0.node) } ?? VoicePlayer()
+        if live != nil { wireVoice() }
+    }
+
+    func wireVoice() {
+        guard !voiceWired else { return }
+        voiceWired = true
+        voice.onState = { [weak self] event, stats in
+            DispatchQueue.main.async {
+                guard let self, self.mayTalk, self.live != nil else { return }
+                if event == "error" || event == "config_change" || event == "restart" || event == "flush" {
+                    self.events.log("voice \(event): running=\(stats.engineRunning) playing=\(stats.nodePlaying) scheduled=\(stats.scheduled) played=\(stats.played) flushes=\(stats.flushes) err=\(stats.lastError ?? "none")")
+                }
+                self.send(EventType.livePlayback, LivePlaybackState(
+                    event: event, chunksIn: stats.chunksIn, bytesIn: stats.bytesIn,
+                    scheduled: stats.scheduled, played: stats.played, active: stats.active,
+                    flushes: stats.flushes, restarts: stats.restarts, configChanges: stats.configChanges,
+                    engineRunning: stats.engineRunning, nodePlaying: stats.nodePlaying, error: stats.lastError
+                ))
+            }
+        }
+    }
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
@@ -236,15 +273,17 @@ public final class ClientSession {
             return self.capturer?.bound
         }
         simulation.targetBrowser = browser
-        if let s = config.speech { setSpeech(s, key: config.speechKey) }
+        if let s = config.speech { setSpeech(s, key: config.speechKey, geminiKey: config.geminiSpeechKey) }
     }
 
     /// Swap the voice (Settings > Voice changed): stops the old one first.
-    public func setSpeech(_ settings: SpeechSettings?, key: () -> String?) {
+    public func setSpeech(_ settings: SpeechSettings?, key: () -> String?, geminiKey: () -> String? = { nil }) {
         speaker?.stop()
-        speaker = settings.flatMap { Speech.make($0, openAIKey: key) }
+        speaker = settings.flatMap { Speech.make($0, openAIKey: key, geminiKey: geminiKey) }
         if let cloud = speaker as? OpenAISpeech {
             cloud.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
+        } else if let gemini = speaker as? GeminiSpeech {
+            gemini.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         }
     }
 
@@ -276,8 +315,13 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
-            self.voice.play(m.payload)
+            guard let self, self.mayTalk, m.kind == .voice else { return }
+            let dropped = !self.speakLive || self.stopped
+            self.playback.receive(bytes: m.payload.count, dropped: dropped)
+            if !dropped {
+                self.wireVoice()
+                self.voice.play(m.payload, diagnostics: self.playback)
+            }
         }
         connection.onClose = { [weak self] why in
             self?.events.disconnected(why)
@@ -334,6 +378,7 @@ public final class ClientSession {
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
+        if voiceWired { voice.stop() }
         connection.close()
     }
 
@@ -635,14 +680,21 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
+        playback.begin()
         stopped = false
         tap?.resetKillSwitch()
+        wireVoice()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
     }
 
     public func stopLive() {
         send(EventType.liveStop, [String: String]())
-        voice.flush()
+        flushVoice(.stopped)
+    }
+
+    private func flushVoice(_ reason: LivePlaybackDiagnostics.FlushReason) {
+        playback.flush(reason)
+        if voiceWired { voice.flush() }
     }
 
     func answerAX(_ q: AXQuery) {
@@ -952,7 +1004,11 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
-                if !l.on { voice.flush() }
+                if l.on {
+                    playback.confirmStart()
+                } else {
+                    flushVoice(.ended)
+                }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
@@ -964,7 +1020,7 @@ public final class ClientSession {
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true { flushVoice(.interrupted) }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -1370,7 +1426,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
-            voice.flush()
+            flushVoice(.escape)
             escapePressed()
         }
         inFlight = nil

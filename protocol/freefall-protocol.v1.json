@@ -73,7 +73,7 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
+          "live.start", "live.stop", "live.playback", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query"
@@ -95,6 +95,7 @@
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
         {"if": {"properties": {"type": {"const": "live.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveStart"}}}},
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "live.playback"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LivePlaybackState"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
@@ -528,6 +529,28 @@
       "type": "object", "required": ["who", "active"], "additionalProperties": false,
       "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}},
       "examples": [{"who": "agent", "active": false, "interrupted": true}]
+    },
+    "LivePlaybackState": {
+      "x-events": ["live.playback"], "x-direction": "client-to-brain", "x-swift": "LivePlaybackState",
+      "description": "Local playback diagnostics from a client playing Live audio. No audio, transcripts, or device names.",
+      "type": "object",
+      "required": ["event", "chunks_in", "bytes_in", "scheduled", "played", "active", "flushes", "restarts", "config_changes", "engine_running", "node_playing"],
+      "additionalProperties": false,
+      "properties": {
+        "event": {"type": "string", "minLength": 1, "maxLength": 40},
+        "chunks_in": {"type": "integer", "minimum": 0},
+        "bytes_in": {"type": "integer", "minimum": 0},
+        "scheduled": {"type": "integer", "minimum": 0},
+        "played": {"type": "integer", "minimum": 0},
+        "active": {"type": "integer", "minimum": 0},
+        "flushes": {"type": "integer", "minimum": 0},
+        "restarts": {"type": "integer", "minimum": 0},
+        "config_changes": {"type": "integer", "minimum": 0},
+        "engine_running": {"type": "boolean"},
+        "node_playing": {"type": "boolean"},
+        "error": {"type": ["string", "null"]}
+      },
+      "examples": [{"event": "start", "chunks_in": 2, "bytes_in": 4800, "scheduled": 1, "played": 0, "active": 1, "flushes": 0, "restarts": 0, "config_changes": 0, "engine_running": true, "node_playing": true}]
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",

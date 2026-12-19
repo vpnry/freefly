@@ -196,46 +196,520 @@ extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
+protocol VoiceAudioDriver: AnyObject {
+    var engineRunning: Bool { get }
+    var nodePlaying: Bool { get }
+    var onConfigChange: (() -> Void)? { get set }
+    func ensureStarted(format: AVAudioFormat, reconnect: Bool) throws -> Bool
+    func schedule(_ buffer: AVAudioPCMBuffer, onPlayed: @escaping @Sendable () -> Void)
+    func stopNode()
+    func stopEngine()
+}
+
+final class AVAudioEngineVoiceDriver: VoiceAudioDriver {
+    private let engine: AVAudioEngine
+    private let node: AVAudioPlayerNode
+    private let ownsEngine: Bool
+    private var attached = false
+    private var connected = false
+    private var everStarted = false
+    private var observer: NSObjectProtocol?
+    var onConfigChange: (() -> Void)?
+
+    init(shared: (engine: AVAudioEngine, node: AVAudioPlayerNode)? = nil) {
+        if let shared {
+            engine = shared.engine
+            node = shared.node
+            ownsEngine = false
+            attached = true
+            connected = true
+            everStarted = shared.engine.isRunning
+        } else {
+            engine = AVAudioEngine()
+            node = AVAudioPlayerNode()
+            ownsEngine = true
+        }
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.onConfigChange?()
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    var engineRunning: Bool { engine.isRunning }
+    var nodePlaying: Bool { node.engine != nil && node.isPlaying }
+
+    func ensureStarted(format: AVAudioFormat, reconnect: Bool) throws -> Bool {
+        let wasEverStarted = everStarted
+        var restarted = false
+        if !attached {
+            engine.attach(node)
+            attached = true
+        }
+        if reconnect && connected {
+            node.stop()
+            engine.disconnectNodeOutput(node)
+            connected = false
+        }
+        if !connected {
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            connected = true
+        }
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+            if wasEverStarted { restarted = true }
+        }
+        if !node.isPlaying {
+            node.play()
+            if wasEverStarted { restarted = true }
+        }
+        everStarted = true
+        return restarted
+    }
+
+    func schedule(_ buffer: AVAudioPCMBuffer, onPlayed: @escaping @Sendable () -> Void) {
+        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in onPlayed() }
+    }
+
+    func stopNode() {
+        if attached { node.stop() }
+    }
+
+    func stopEngine() {
+        if attached { node.stop() }
+        if ownsEngine && engine.isRunning { engine.stop() }
+    }
+}
+
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
-    let engine = AVAudioEngine()
-    let node = AVAudioPlayerNode()
-    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
-    var started = false
-    public var onLevel: ((Double) -> Void)?
+    public struct Stats: Equatable, Sendable {
+        public var chunksIn: Int
+        public var bytesIn: Int
+        public var scheduled: Int
+        public var played: Int
+        public var active: Int
+        public var flushes: Int
+        public var restarts: Int
+        public var configChanges: Int
+        public var engineRunning: Bool
+        public var nodePlaying: Bool
+        public var lastError: String?
+    }
 
-    public init() {}
+    public static let playbackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+    public static let prebufferBytes = 4_800  // 100 ms at 24 kHz mono PCM16
+    public static let prebufferTimeout: TimeInterval = 0.12
+
+    let driver: VoiceAudioDriver
+    let prebufferBytes: Int
+    let prebufferTimeout: TimeInterval
+    let format = VoicePlayer.playbackFormat
+
+    private let lock = NSLock()
+    private let driverLock = NSLock()
+    private let timerQueue = DispatchQueue(label: "freefall.voice.timer")
+
+    private var pendingPCM = Data()
+    private var pendingDiagnostics: LivePlaybackDiagnostics?
+    private var oddByte: UInt8?
+    private var prebuffering = true
+    private var needsReconnect = false
+    private var recoveryNeeded = false
+    private var generation: UInt64 = 0
+    private var activeBuffers = 0
+    private var flushWork: DispatchWorkItem?
+
+    private var chunksIn = 0
+    private var bytesIn = 0
+    private var scheduled = 0
+    private var played = 0
+    private var flushes = 0
+    private var restarts = 0
+    private var configChanges = 0
+    private var lastError: String?
+
+    public var onLevel: ((Double) -> Void)?
+    public var onState: ((String, Stats) -> Void)?
+
+    public convenience init() {
+        self.init(driver: AVAudioEngineVoiceDriver())
+    }
+
+    /// Play through an existing `AVAudioEngine` (e.g. `MicStreamer`'s
+    /// VoiceProcessingIO engine) so speaker playback feeds hardware AEC.
+    public convenience init(sharedEngine: AVAudioEngine, sharedNode: AVAudioPlayerNode) {
+        self.init(driver: AVAudioEngineVoiceDriver(shared: (sharedEngine, sharedNode)))
+    }
+
+    init(
+        driver: VoiceAudioDriver,
+        prebufferBytes: Int = VoicePlayer.prebufferBytes,
+        prebufferTimeout: TimeInterval = VoicePlayer.prebufferTimeout
+    ) {
+        self.driver = driver
+        self.prebufferBytes = max(2, prebufferBytes - (prebufferBytes % 2))
+        self.prebufferTimeout = prebufferTimeout
+        driver.onConfigChange = { [weak self] in
+            self?.handleConfigChange()
+        }
+    }
+
+    public var stats: Stats {
+        let engineRunning = driver.engineRunning
+        let nodePlaying = driver.nodePlaying
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+    }
+
+    private func snapshotLocked(engineRunning: Bool, nodePlaying: Bool) -> Stats {
+        Stats(
+            chunksIn: chunksIn,
+            bytesIn: bytesIn,
+            scheduled: scheduled,
+            played: played,
+            active: activeBuffers,
+            flushes: flushes,
+            restarts: restarts,
+            configChanges: configChanges,
+            engineRunning: engineRunning,
+            nodePlaying: nodePlaying,
+            lastError: lastError
+        )
+    }
 
     public func play(_ pcm: Data) {
-        let n = pcm.count / 2
-        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { return }
+        play(pcm, diagnostics: nil)
+    }
+
+    func play(_ pcm: Data, diagnostics: LivePlaybackDiagnostics?) {
+        guard !pcm.isEmpty else {
+            diagnostics?.drop()
+            return
+        }
+
+        var level: Double?
+        var levelCb: ((Double) -> Void)?
+        var toSchedule: Data?
+        var scheduleGen: UInt64 = 0
+        var startedEvent: String?
+
+        lock.lock()
+        if let diagnostics { pendingDiagnostics = diagnostics }
+        var combined = Data()
+        if let b = oddByte {
+            combined.append(b)
+            oddByte = nil
+        }
+        combined.append(pcm)
+        if combined.count % 2 == 1 {
+            oddByte = combined.removeLast()
+        }
+        chunksIn += 1
+        bytesIn += pcm.count
+
+        if !combined.isEmpty {
+            let n = combined.count / 2
+            var samples = [Int16](repeating: 0, count: n)
+            _ = samples.withUnsafeMutableBytes { combined.copyBytes(to: $0) }
+            for i in 0..<n { samples[i] = Int16(littleEndian: samples[i]) }
+            level = AudioLevel.level(samples)
+            levelCb = onLevel
+
+            pendingPCM.append(combined)
+            if !prebuffering {
+                toSchedule = pendingPCM
+                pendingPCM.removeAll(keepingCapacity: true)
+                scheduleGen = generation
+            } else if pendingPCM.count >= prebufferBytes {
+                flushWork?.cancel()
+                flushWork = nil
+                prebuffering = false
+                toSchedule = pendingPCM
+                pendingPCM.removeAll(keepingCapacity: true)
+                scheduleGen = generation
+                startedEvent = "start"
+            } else if flushWork == nil {
+                let gen = generation
+                let work = DispatchWorkItem { [weak self] in
+                    self?.flushPrebuffer(gen: gen)
+                }
+                flushWork = work
+                timerQueue.asyncAfter(deadline: .now() + prebufferTimeout, execute: work)
+            }
+        }
+        let diag = diagnostics ?? pendingDiagnostics
+        lock.unlock()
+
+        if let level { levelCb?(level) }
+        if let toSchedule {
+            schedulePCM(toSchedule, gen: scheduleGen, eventIfStarted: startedEvent, diagnostics: diag)
+        }
+    }
+
+    private func flushPrebuffer(gen: UInt64) {
+        lock.lock()
+        guard gen == generation, prebuffering, !pendingPCM.isEmpty else {
+            flushWork = nil
+            lock.unlock()
+            return
+        }
+        flushWork = nil
+        prebuffering = false
+        let data = pendingPCM
+        pendingPCM.removeAll(keepingCapacity: true)
+        let diag = pendingDiagnostics
+        lock.unlock()
+
+        schedulePCM(data, gen: gen, eventIfStarted: "start", diagnostics: diag)
+    }
+
+    private func schedulePCM(_ data: Data, gen: UInt64, eventIfStarted: String?, diagnostics: LivePlaybackDiagnostics?) {
+        let n = data.count / 2
+        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else {
+            diagnostics?.drop()
+            return
+        }
         buf.frameLength = AVAudioFrameCount(n)
         var samples = [Int16](repeating: 0, count: n)
-        _ = samples.withUnsafeMutableBytes { pcm.copyBytes(to: $0) }
+        _ = samples.withUnsafeMutableBytes { data.copyBytes(to: $0) }
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
-        onLevel?(AudioLevel.level(samples))
-        if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
-            node.play()
-            started = true
+
+        var emitEvent: String?
+        var emitStats: Stats?
+        var stateCb: ((String, Stats) -> Void)?
+
+        driverLock.lock()
+        lock.lock()
+        let stillValid = (gen == generation)
+        let reconnect = needsReconnect
+        lock.unlock()
+
+        guard stillValid else {
+            driverLock.unlock()
+            return
         }
-        node.scheduleBuffer(buf)
+
+        do {
+            let restarted = try driver.ensureStarted(format: format, reconnect: reconnect)
+            let engineRunning = driver.engineRunning
+            let nodePlaying = driver.nodePlaying
+
+            lock.lock()
+            guard gen == generation else {
+                lock.unlock()
+                driverLock.unlock()
+                return
+            }
+            if reconnect {
+                needsReconnect = false
+                recoveryNeeded = false
+            }
+            if restarted { restarts += 1 }
+            activeBuffers += 1
+            scheduled += 1
+            lastError = nil
+            stateCb = onState
+            if restarted {
+                emitEvent = "restart"
+                emitStats = snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+            } else if let eventIfStarted {
+                emitEvent = eventIfStarted
+                emitStats = snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+            }
+            lock.unlock()
+
+            let ticket = diagnostics?.scheduled(engineRunning: engineRunning, nodePlaying: nodePlaying)
+            driver.schedule(buf) { [weak self, weak diagnostics] in
+                if let ticket { diagnostics?.playedBack(ticket) }
+                self?.bufferPlayed(gen: gen)
+            }
+            driverLock.unlock()
+        } catch {
+            let engineRunning = driver.engineRunning
+            let nodePlaying = driver.nodePlaying
+            driverLock.unlock()
+
+            diagnostics?.drop(startFailed: true)
+            lock.lock()
+            if gen == generation {
+                lastError = error.localizedDescription
+                needsReconnect = true
+                prebuffering = true
+                stateCb = onState
+                emitEvent = "error"
+                emitStats = snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+            }
+            lock.unlock()
+        }
+
+        if let emitEvent, let emitStats {
+            stateCb?(emitEvent, emitStats)
+        }
+    }
+
+    private func bufferPlayed(gen: UInt64) {
+        var emitDrained: Stats?
+        var stateCb: ((String, Stats) -> Void)?
+
+        lock.lock()
+        guard gen == generation else {
+            lock.unlock()
+            return
+        }
+        played += 1
+        activeBuffers = max(0, activeBuffers - 1)
+        let drained = (activeBuffers == 0 && pendingPCM.isEmpty)
+        if drained {
+            prebuffering = true
+            stateCb = onState
+        }
+        lock.unlock()
+
+        if drained {
+            emitDrained = stats
+            stateCb?("drained", emitDrained!)
+        }
+    }
+
+    private func handleConfigChange() {
+        let engineRunning = driver.engineRunning
+        let nodePlaying = driver.nodePlaying
+        lock.lock()
+        configChanges += 1
+        needsReconnect = true
+        let shouldRecover = activeBuffers > 0 || !pendingPCM.isEmpty
+        if shouldRecover { recoveryNeeded = true }
+        generation &+= 1
+        activeBuffers = 0
+        let gen = generation
+        let stateCb = onState
+        let snap = snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+        lock.unlock()
+
+        stateCb?("config_change", snap)
+
+        if shouldRecover {
+            timerQueue.async { [weak self] in
+                self?.recoverAfterConfigChange(gen: gen)
+            }
+        }
+    }
+
+    private func recoverAfterConfigChange(gen: UInt64) {
+        var emitEvent: String?
+        var emitStats: Stats?
+        var stateCb: ((String, Stats) -> Void)?
+
+        driverLock.lock()
+        lock.lock()
+        let shouldRecover = (gen == generation && needsReconnect && recoveryNeeded)
+        lock.unlock()
+
+        guard shouldRecover else {
+            driverLock.unlock()
+            return
+        }
+
+        do {
+            let restarted = try driver.ensureStarted(format: format, reconnect: true)
+            let engineRunning = driver.engineRunning
+            let nodePlaying = driver.nodePlaying
+
+            lock.lock()
+            if gen == generation {
+                needsReconnect = false
+                recoveryNeeded = false
+                if restarted {
+                    restarts += 1
+                    stateCb = onState
+                    emitEvent = "restart"
+                    emitStats = snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+                }
+            }
+            lock.unlock()
+        } catch {
+            let engineRunning = driver.engineRunning
+            let nodePlaying = driver.nodePlaying
+            lock.lock()
+            if gen == generation {
+                lastError = error.localizedDescription
+                needsReconnect = true
+                recoveryNeeded = false
+                stateCb = onState
+                emitEvent = "error"
+                emitStats = snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+            }
+            lock.unlock()
+        }
+        driverLock.unlock()
+
+        if let emitEvent, let emitStats {
+            stateCb?(emitEvent, emitStats)
+        }
     }
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
-        guard started else { return }
-        node.stop()
-        node.play()
+        lock.lock()
+        flushWork?.cancel()
+        flushWork = nil
+        pendingPCM.removeAll()
+        oddByte = nil
+        generation &+= 1
+        activeBuffers = 0
+        recoveryNeeded = false
+        prebuffering = true
+        flushes += 1
+        let stateCb = onState
+        lock.unlock()
+
+        driverLock.lock()
+        driver.stopNode()
+        let engineRunning = driver.engineRunning
+        let nodePlaying = driver.nodePlaying
+        driverLock.unlock()
+
+        lock.lock()
+        let snap = snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+        lock.unlock()
+
+        stateCb?("flush", snap)
     }
 
     public func stop() {
-        guard started else { return }
-        node.stop()
-        engine.stop()
-        started = false
+        lock.lock()
+        flushWork?.cancel()
+        flushWork = nil
+        pendingPCM.removeAll()
+        oddByte = nil
+        generation &+= 1
+        activeBuffers = 0
+        recoveryNeeded = false
+        pendingDiagnostics = nil
+        prebuffering = true
+        let stateCb = onState
+        lock.unlock()
+
+        driverLock.lock()
+        driver.stopEngine()
+        let engineRunning = driver.engineRunning
+        let nodePlaying = driver.nodePlaying
+        driverLock.unlock()
+
+        lock.lock()
+        let snap = snapshotLocked(engineRunning: engineRunning, nodePlaying: nodePlaying)
+        lock.unlock()
+
+        stateCb?("stop", snap)
     }
 }

@@ -28,7 +28,8 @@ def files(monkeypatch, tmp_path):
     monkeypatch.setitem(
         local_speech.MODELS, SPEC, local_speech.LocalModel("tiny", "org/tiny", "abc123", files, "whisper", "int8")
     )
-    monkeypatch.setattr(local_speech, "other_copies", lambda: [])
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(local_speech, "__file__", str(tmp_path / "src/local_speech.py"))
     monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
     return data
 
@@ -88,6 +89,31 @@ def test_install_reuses_a_verified_copy(files, tmp_path):
     seen = []
     local_speech.install(SPEC, copies=[other], http=web(files, seen))
     assert local_speech.installed(SPEC) and [u.rsplit("/", 1)[-1] for u in seen] == ["vocab.txt"]
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_macos_bundle_reuses_only_verified_files(files, tmp_path, monkeypatch, corrupt):
+    resources = tmp_path / "Freefall Test.app/Contents/Resources"
+    monkeypatch.setattr(local_speech.sys, "platform", "darwin")
+    monkeypatch.setattr(local_speech, "__file__", str(resources / "brain/python/freefall/audio/local_speech.py"))
+    bundled = resources / "SpeechModels/tiny"
+    (bundled / "onnx").mkdir(parents=True)
+    (bundled / "onnx/a.onnx").write_bytes(files["a.onnx"])
+    (bundled / "vocab.txt").write_bytes(b"z" * 10 if corrupt else files["vocab.txt"])
+    seen = []
+    with web(files, seen) as client:
+        folder = local_speech.install(SPEC, http=client)
+    assert [url.rsplit("/", 1)[-1] for url in seen] == (["vocab.txt"] if corrupt else [])
+    assert all((folder / name).read_bytes() == data for name, data in files.items())
+    local_speech.remove(SPEC)
+    assert (bundled / "onnx/a.onnx").read_bytes() == files["a.onnx"]
+
+
+def test_other_copies_outside_an_app(files, tmp_path, monkeypatch):
+    monkeypatch.setattr(local_speech.sys, "platform", "darwin")
+    assert local_speech.other_copies() == [tmp_path / "Library/Application Support/com.pais.handy/models"]
+    monkeypatch.setattr(local_speech.sys, "platform", "linux")
+    assert local_speech.other_copies() == []
 
 
 def test_speech_model_command(files, monkeypatch, capsys):

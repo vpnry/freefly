@@ -1,10 +1,10 @@
 #!/bin/sh
 # Install Freefall, the open-source voice and screen agent, in one line:
 #
-#   curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
+#   curl -fsSL https://vpnry.github.io/freefly/install.sh | sh
 #
 # macOS 14+: downloads Freefall-macOS.dmg from the latest release of
-# https://github.com/walidboulanouar/freefall, checks it against SHA256SUMS from the same release, copies
+# https://github.com/vpnry/freefly, checks it against SHA256SUMS from the same release, copies
 # Freefall.app to /Applications (or ~/Applications when /Applications is not
 # writable), clears the download quarantine flag on that app only, and opens it.
 # Linux: puts the AppImage in ~/.local/bin/freefall after the same check.
@@ -20,7 +20,7 @@
 #   FREEFALL_OS, FREEFALL_ARCH   override uname (tests)
 set -eu
 
-REPO='walidboulanouar/freefall'
+REPO='vpnry/freefly'
 DMG_NAME=Freefall-macOS.dmg
 APPIMAGE_NAME=Freefall-linux-x86_64.AppImage
 MSI_NAME=Freefall-windows-x64.msi
@@ -57,7 +57,7 @@ release_base() {
 
 # fetch <url> <file>: HTTPS only (file:// for a local mirror), redirects HTTPS only.
 fetch() {
-  curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$2" "$1" \
+  curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$2" "$1" && [ -f "$2" ] \
     || fail "could not download $1 (is there a release with this file yet?)"
 }
 

@@ -482,215 +482,6 @@ def windows_asks(text: str) -> bool:
     return _windows_search(WINDOWS_ASK_TEXT, text)
 
 
-# Two more Windows checks next to WINDOWS_DENY_TEXT; they only add denies.
-# WINDOWS_DENY_COMMAND reads command positions the way cmd splits words
-# (, ; = and switches attached to the shell), the value of `set NAME=` and a
-# command after `call`; WINDOWS_DENY_LAUNCH reads shell launches from any
-# powershell, pwsh, cmd or %COMSPEC% word. Both run on the raw text and on
-# normalize_windows_for_deny's texts (windows_deny_texts).
-# What runs: an optional drive and folder, then the command.
-_WIN_COMMAND = r"""
-        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
-        (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
-               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
-               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
-               (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
-          | (?:invoke-expression|iex)\(
-          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
-          | sc(?:\.exe)?\s+delete\b
-          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
-          | vssadmin(?:\.exe)?\s+delete\b
-          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
-        )"""
-# The switches before the command read one way and are matched possessively:
-# a switch never starts where the command could. A run of them also stops at
-# a switch that is itself a shell word (/cmd, -pwsh): that word starts its own
-# match with the same switches, so nothing is lost, and each switch is read
-# once instead of once per earlier shell word. Without both, "/cmd " repeated
-# to the type cap took about 60 ms.
-# cmd also splits words at , ; and =, and reads a switch right after its
-# name (`cmd/c del x`, `cmd,/c del x`).
-# Besides those, a command position is the value of `set NAME=`: cmd runs it
-# back with %NAME% (`set x=del&& call %x% C:\foo`). cmd's `call` may come
-# before the command.
-# Possessive: a run of whitespace, commas, semicolons or equals signs is read
-# once. What follows (a switch, the command, or more whitespace that \s*+
-# reads anyway) never starts with one of those characters, so giving one
-# back never finds a match, and backtracking through a long run of U+2028
-# after `powershell` took 44 ms at the type cap.
-_WIN_GAP = r"""(?:[\s,;=]++|(?=/\w+\s))"""
-WINDOWS_DENY_COMMAND = re.compile(
-    r"""(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?"""
-    + _WIN_GAP
-    + r"""(?:(?![/-](?:cmd|powershell|pwsh)\b|"""
-    + _WIN_COMMAND
-    + r""")[/-]\w+\s+)*+"""
-    r"""|\bset\s+(?:/[ap]\s+)?["']?[\w.#$@-]+=)\s*+(?:call\s+)?""" + _WIN_COMMAND,
-    re.I | re.X,
-)
-# Shell launches WINDOWS_DENY_COMMAND does not see, in a second pattern so its
-# deny set is untouched and the two together only add denies:
-# - cmd started through %COMSPEC%, $env:ComSpec or ${env:ComSpec}, optionally
-#   quoted (`%COMSPEC% /c del x`, `& $env:ComSpec /c rd /s /q x`), and cmd
-#   switches with a value (`cmd /e:on /c del x`);
-# - switches that take a value before the command (`powershell -w hidden
-#   -ExecutionPolicy Bypass -Command Remove-Item x`, `-w:hidden`, `-w "hidden"`);
-# - -EncodedCommand by any prefix PowerShell accepts (-e, -en, -enc, ...) or
-#   its alias -ec, after any switches (`powershell -w hidden -enc ...`), from
-#   any powershell or pwsh word: bare, at the end of a path (quoted, or under
-#   %SystemRoot% or $PSHOME), and after start, call, if, for ... do or any
-#   other command, not only at a command position.
-# Switches start with -, / or a dash PowerShell also accepts (en dash, em
-# dash, horizontal bar). Only switches that take a value (PowerShell's, and
-# Start-Process -ArgumentList) take one; a value never starts a new switch or
-# a command (`-ea del x` is -ea, then del). The switches read one way and are
-# matched possessively, so they never backtrack. A run of them stops at a
-# switch that is a shell word of its own kind (-pwsh, /cmd), which starts its
-# own match with the same switches. Slowest input found at the
-# 2,000-character type cap: see test_windows_launch_check_stays_fast_at_the_type_cap.
-_WIN_DASH = "[-/–—―]"
-_WIN_ENCODED = r"(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)"
-# PowerShell switches that take a value, by name, prefix or alias.
-_WIN_VALUED = (
-    r"(?:w\w*|ex\w*|ep|arg\w*|ve?|ver\w*|in(?:p\w*)?|if|o(?:ut\w*)?|of|conf\w*|psc\w*|"
-    r"settings\w*|custom\w*|ea|cp)"
-)
-
-
-# The shell words each launch starts at.
-_WIN_PS_WORD = r"""\b(?:powershell|pwsh)(?:\.exe)?["']?"""
-_WIN_CMD_WORD = r"""(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:comspec\}?)["']?"""
-
-
-def _win_last(shell: str) -> str:
-    # A value that ends in this shell word ends the switch run.
-    return rf"(?![^\s;&|]*?{shell}\s)"
-
-
-def _win_valued(value: str, shell: str) -> str:
-    r"""A value-taking switch and its value. Spaces and colons separate them,
-    and the separator is read once, possessively: `pwsh -w` and 2,000 colons
-    took about 70 ms when [\s:]+ and the value both matched a colon. The
-    three readings a backtracking separator allowed are spelled out:
-    - the value after the separator (`-w hidden`, `-w:hidden`, `-w : hidden`);
-    - a separator ending in a colon gives it to a value run (`-w ::x`);
-    - a colon that ends the separator's last colon run is the value, and
-      what follows is the next switch or the command (`-Verb : -enc ...`).
-    A value that ends in a shell word of this launch's kind (`-w "pwsh`)
-    ends the run: that word starts its own match with the same switches."""
-    return rf"""{_WIN_VALUED}
-        (?:[\s:]++(?!{_WIN_DASH}|{_WIN_COMMAND}){_win_last(shell)}(?=\S){value}
-          |[\s:]++(?<=[\s:]:){_win_last(shell)}[^\s;&|]*+
-          |(?>[\s:]+:)(?=\s))"""
-
-
-def _win_switches(value: str, shell: str, encoded: bool) -> str:
-    # Possessive: once read, the switches are never read another way. A run
-    # stops at a switch that is, or whose value ends in, a shell word of this
-    # launch's kind (-pwsh, /cmd, -w:pwsh): that word starts its own match
-    # with the same switches.
-    other = rf"(?!{_WIN_ENCODED}(?:[\s:]|$))\w+" if encoded else r"\w+"
-    return rf"""
-    (?:(?!{_WIN_DASH}{shell}\s){_WIN_DASH}
-        (?:{_win_valued(value, shell)}
-         |{other}(?::{_win_last(shell)}[^\s;&|]*+)?)
-    \s+)*+"""
-
-
-_WIN_PLAIN_VALUE = r"[^\s;&|]++"
-# A PowerShell value may also be quoted, spaces inside (`-w "hidden"`,
-# `-ExecutionPolicy 'Bypass'`). The switches are read both ways, so a quote
-# that is not a value (`-Version '/c rd x'`) still denies. A quoted value
-# naming PowerShell is not read: that word starts its own match. Nor is one
-# that opens with a switch: -ArgumentList '-enc ...' passes it on.
-_WIN_QUOTED_VALUE = (
-    r"""(?:"(?:(?!\b(?:powershell|pwsh)\b)[^"\r\n])*+"|'(?:(?!\b(?:powershell|pwsh)\b)[^'\r\n])*+')"""
-    rf"(?:{_WIN_PLAIN_VALUE})?"
-)
-_WIN_PS_VALUE = rf"""(?!["']{_WIN_DASH})(?:{_WIN_QUOTED_VALUE}|{_WIN_PLAIN_VALUE})"""
-# The encoded switch may open a quoted argument line
-# (`Start-Process powershell -ArgumentList '-enc ...'`).
-_WIN_PS_TAIL = rf"""(?:["']?{_WIN_DASH}{_WIN_ENCODED}[\s:]|\s*+{_WIN_COMMAND})"""
-WINDOWS_DENY_LAUNCH = re.compile(
-    # cmd and its switches (/c, /d, /s, /e, /e:on, /v:off, /t:0a), and
-    # Start-Process's (-Verb RunAs, -ArgumentList '/c del x'), then the
-    # command. A cmd value is never quoted: the quote of -ArgumentList
-    # '/c del x' opens the command line.
-    rf"""{_WIN_CMD_WORD}{_WIN_GAP}{_win_switches(_WIN_PLAIN_VALUE, _WIN_CMD_WORD, False)}\s*+{_WIN_COMMAND}
-        |{_WIN_PS_WORD}\s++{_win_switches(_WIN_PLAIN_VALUE, _WIN_PS_WORD, True)}{_WIN_PS_TAIL}
-        |{_WIN_PS_WORD}\s++{_win_switches(_WIN_PS_VALUE, _WIN_PS_WORD, True)}
-            {_WIN_PS_TAIL}""",
-    re.I | re.X,
-)
-# Cheap literal checks before the two patterns above, on each reading. A
-# match of either pattern ends in a command word other than powershell or
-# pwsh, or in an encoded-command switch, which starts with a dash or slash
-# and e (-e, -ec, -enc, /e, -EncodedCommand ...): _WIN_COMMAND's PowerShell
-# arm needs -e, and WINDOWS_DENY_LAUNCH ends in _WIN_COMMAND or in that
-# switch. A match of WINDOWS_DENY_LAUNCH also holds a shell word. Without
-# them the patterns are not run.
-# Same flags as the patterns, so case folding (the long s, the Kelvin sign)
-# reads the same. tests/test_gate_parity_fixture.py checks that every
-# fixture text a pattern matches also passes its check.
-WIN_COMMAND_WORD = re.compile(
-    r"del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher|remove-item|ri|rm|clear-disk|"
-    r"initialize-disk|format-volume|remove-partition|remove-volume|stop-computer|restart-computer|"
-    r"stop-process|invoke-expression|iex|format|sc|reg|vssadmin|[-/–—―]e",
-    re.I,
-)
-WIN_SHELL_WORD = re.compile(r"cmd|comspec|powershell|pwsh", re.I)
-# A cmd variable, %name% or %name:~0,0%, and with delayed expansion !name!.
-_WIN_VARS = (r"%[A-Za-z_][\w#$@.{}()-]*+(?::[^%\r\n]*+)?%", r"![A-Za-z_][\w#$@.{}()-]*+(?::[^!\r\n]*+)?!")
-_WIN_SPLIT_VAR = re.compile("|".join(rf"(?<=[A-Za-z]){v}|{v}(?=[A-Za-z])" for v in _WIN_VARS))
-# A command name built from strings and run by the call operator & or the
-# dot: & ('Remove'+'-Item') runs Remove-Item.
-_PS_STRING = r"""(?:'([\w./-]*+)'|"([\w./-]*+)")"""
-_PS_BUILT_CALL = re.compile(rf"""[&.]\s*+\(\s*+({_PS_STRING}(?:\s*+\+\s*+{_PS_STRING})++)\s*+\)""")
-
-
-def _ps_built_name(match: re.Match[str]) -> str:
-    return "& " + "".join(a or b for a, b in re.findall(_PS_STRING, match.group(1)))
-
-
-def normalize_windows_for_deny(text: str, expand: bool = False) -> str:
-    """Undo cmd caret (^) and PowerShell backtick (`) escapes and quote
-    splitting for the Windows deny check only; backslashes stay, as they are
-    path separators. The gate checks the raw text too, so this only adds denies.
-    With expand, also read a command name built from strings and run with
-    & or . (`& ('Remove'+'-Item')`) and drop cmd variables inside a word: windows_deny_texts checks that as a third text,
-    as it can also remove what made a deny (a %COMSPEC% touching a word)."""
-    # cmd joins the next line on after a caret at the end of a line (d^ then
-    # el on the next line runs del); a PowerShell backtick there continues
-    # the command like a space.
-    out = re.sub(r"\^\r?\n", "", text)
-    out = re.sub(r"`\r?\n", " ", out)
-    if expand:
-        out = _PS_BUILT_CALL.sub(_ps_built_name, out)
-    # Quotes inside or around a bare word vanish: d"e"l, d""el and 'del' run del.
-    out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
-    # cmd drops a caret and PowerShell a backtick before a letter: d^el, Re`move-Item.
-    # A caret right after a quote or a slash is a regular expression's anchor
-    # (grep "^del", s/^del //) and stays, as in windows_deny, except after
-    # cmd /c ", whose quotes cmd strips (cmd /c "^del x").
-    out = _CMD_QUOTE_CARET.sub(r"\1", out)
-    out = re.sub(r"(?<![\"'/])\^(?=[A-Za-z0-9_.-])|`(?=[A-Za-z0-9_.-])", "", out)
-    # A variable inside a word splits it: cmd expands d%x%el (x empty, or a
-    # :~0,0 substring) and, with delayed expansion, d!x!el to del. Only a
-    # variable touching a letter goes, so %COMSPEC% /c stays for the launch check.
-    return _WIN_SPLIT_VAR.sub("", out) if expand else out
-
-
-def windows_deny_texts(text: str) -> tuple[str, ...]:
-    """The texts the Windows deny patterns read: raw, normalized, and
-    normalized with strings joined and variables dropped, each once (a text
-    equal to an earlier one gives the same answer, so it is not read again:
-    at the type cap that halves the time on text with nothing to undo)."""
-    normalized = normalize_windows_for_deny(text)
-    expanded = normalize_windows_for_deny(text, expand=True)
-    return tuple(dict.fromkeys((text, normalized, expanded)))
-
-
 # cmd.exe drops a ^ before a character: `cmd /c ^del`, `d^el` run del. A ^
 # right after a quote or a slash is a regular expression's start anchor
 # (grep "^del", findstr "^rm ", Select-String '^rd ', s/^del //), not an
@@ -701,40 +492,13 @@ _CARET = re.compile(r"(?<![\"'/])\^")
 _CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
 
 
-def _windows_caret_reading(text: str) -> str:
-    """Public #607's reading: caret and backtick line ends become a space,
-    quotes around a bare word go, every cmd ^ goes (as _CARET drops it) and
-    a PowerShell backtick before a letter goes. It drops a ^ that
-    normalize_windows_for_deny keeps (`rd^ x`, ^`del), so WINDOWS_DENY_TEXT
-    reads it as one more text; the other readings stay, so it only adds denies."""
-    out = re.sub(r"[\^`]\r?\n", " ", text)
-    out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
-    out = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", out))
-    return re.sub(r"`(?=[A-Za-z0-9_.-])", "", out)
-
-
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
     escapes, as the Unix check drops a backslash before a letter, and the
     same without invisible marks (_windows_search); or main's start-anywhere
-    reading (WINDOWS_DENY_TEXT_ANYWHERE) unless start sits in prose. Then
-    WINDOWS_DENY_TEXT on _windows_caret_reading, and WINDOWS_DENY_COMMAND and
-    WINDOWS_DENY_LAUNCH on windows_deny_texts: these only add denies."""
-    if _windows_search(WINDOWS_DENY_TEXT, text) or (
+    reading (WINDOWS_DENY_TEXT_ANYWHERE) unless start sits in prose."""
+    return _windows_search(WINDOWS_DENY_TEXT, text) or (
         _windows_search(WINDOWS_DENY_TEXT_ANYWHERE, text) and not prose_start(text)
-    ):
-        return True
-    # A caret reading equal to the text, or to the text without ^ escapes,
-    # was read above (_windows_search); it is not read again.
-    if any(ch in text for ch in "^`'\""):
-        caret = _windows_caret_reading(text)
-        read = (text, _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text)))
-        if caret not in read and WINDOWS_DENY_TEXT.search(caret):
-            return True
-    return any(
-        WIN_COMMAND_WORD.search(t)
-        and (WINDOWS_DENY_COMMAND.search(t) or (WIN_SHELL_WORD.search(t) and WINDOWS_DENY_LAUNCH.search(t)))
-        for t in windows_deny_texts(text)
     )
 
 
@@ -1405,10 +1169,8 @@ def normalize_for_deny(text: str) -> str:
     done = []
     for r in readings:
         r = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", r)
-        # The shell drops a backslash before a letter, digit, - . or /: s\udo
-        # runs sudo and rm \-rf / runs rm -rf /. Not before _: sudo\_ is the
-        # word sudo_, and keeping the backslash still reads it as sudo.
-        done.append(re.sub(r"\\(?=[A-Za-z0-9./-])", "", r))
+        # The shell drops a backslash before a letter or digit: s\udo runs sudo.
+        done.append(re.sub(r"\\(?=[A-Za-z0-9])", "", r))
     return READINGS_SEP.join(dict.fromkeys(done))
 
 

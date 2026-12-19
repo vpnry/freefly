@@ -303,4 +303,76 @@ final class FakeSink: PCMSink {
         #expect(errors.value.first?.contains("HTTP 401") == true)
         #expect(!errors.value.joined().contains("sk-secret"))
     }
+
+    @Test func speechMakeHandlesGeminiAndCustomModels() {
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .gemini),
+                            openAIKey: { "o" }, geminiKey: { "  " }) is SystemSpeech)
+        let g = Speech.make(SpeechSettings(enabled: true, engine: .gemini, voice: "Puck", model: "gemini-live-1"),
+                            openAIKey: { nil }, geminiKey: { "gm-key" }) as? GeminiSpeech
+        #expect(g != nil)
+        #expect(g?.model == "gemini-live-1")
+        #expect(g?.voice == "Puck")
+        let o = Speech.make(SpeechSettings(enabled: true, engine: .openai, voice: "nova", model: "tts-1-hd"),
+                            openAIKey: { "sk-k" }) as? OpenAISpeech
+        #expect(o?.model == "tts-1-hd")
+        #expect(o?.voice == "nova")
+    }
+
+    @Test func geminiSpeechStreamsPCMStopsAndFallsBackWithoutKeyLeak() async throws {
+        let sink = FakeSink()
+        let seen = Box<[(URLRequest, String, String)]>([])
+        let chunk = Data(repeating: 7, count: 4_800)
+        let tts = GeminiSpeech(key: "gm-secret-777", voice: "Kore", model: "models/gemini-4-live", rate: 0.5,
+                               sink: sink, stream: { req, setup, client in
+            seen.value.append((req, setup, client))
+            return AsyncThrowingStream { cont in
+                cont.yield(chunk)
+                cont.yield(chunk)
+                cont.finish()
+            }
+        })
+        tts.speak("Read this aloud.")
+        await waitUntil { sink.chunks.count == 2 }
+        let (req, setup, client) = try #require(seen.value.first)
+        #expect(req.url == GeminiSpeech.endpoint)
+        #expect(req.value(forHTTPHeaderField: "x-goog-api-key") == "gm-secret-777")
+        #expect(!(req.url?.absoluteString.contains("gm-secret") ?? false))
+        let setupObj = try #require(GeminiSpeech.decodeMessage(setup)?["setup"] as? [String: Any])
+        #expect(setupObj["model"] as? String == "models/gemini-4-live")
+        #expect(client.contains("Read this aloud."))
+
+        // Stop cancels in-flight stream and flushes sink.
+        let slowSink = FakeSink()
+        let slow = GeminiSpeech(key: "k", sink: slowSink, stream: { _, _, _ in
+            AsyncThrowingStream { cont in
+                let t = Task {
+                    for _ in 0..<20 {
+                        if Task.isCancelled { break }
+                        cont.yield(chunk)
+                        try? await Task.sleep(nanoseconds: 40_000_000)
+                    }
+                    cont.finish()
+                }
+                cont.onTermination = { _ in t.cancel() }
+            }
+        })
+        slow.speak("long line")
+        slow.speak("never queued")
+        await waitUntil { slowSink.chunks.count >= 1 }
+        slow.stop()
+        #expect(slowSink.flushes == 1)
+
+        // Errors fall back to local voice and never expose the key.
+        let fallback = FakeSpeech()
+        let errors = Box<[String]>([])
+        let failing = GeminiSpeech(key: "gm-secret-999", sink: FakeSink(), fallback: fallback, stream: { _, _, _ in
+            AsyncThrowingStream { $0.finish(throwing: GeminiSpeech.StreamError.serverError("PERMISSION_DENIED")) }
+        })
+        failing.onError = { errors.value.append($0) }
+        failing.speak("hello")
+        await waitUntil { !fallback.spoken.isEmpty }
+        #expect(fallback.spoken == ["hello"])
+        #expect(errors.value.first?.contains("PERMISSION_DENIED") == true)
+        #expect(!errors.value.joined().contains("gm-secret"))
+    }
 }

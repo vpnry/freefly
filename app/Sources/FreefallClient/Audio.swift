@@ -6,17 +6,21 @@ import Foundation
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
     public static let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
+    let inputFormat: AVAudioFormat
     let converter: AVAudioConverter
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
-        // A discrete microphone layout has no speaker positions for a mono
-        // downmix. Core Audio may return full buffers of zeros in that case.
-        // Take the first input channel, leaving standard layouts unchanged.
+        // A discrete or multi-channel VoiceProcessingIO microphone layout has
+        // no standard speaker positions for a mono downmix (and may include
+        // reference/silent channels). Take channel 0 (the echo-cancelled mic).
         if input.channelCount > 1,
-           input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount) {
+           input.channelCount > 2
+            || input.channelLayout == nil
+            || input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount) {
             c.channelMap = [0]
         }
+        inputFormat = input
         converter = c
     }
 
@@ -147,7 +151,7 @@ public protocol MicrophoneStreaming: AnyObject {
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
 /// prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer: MicrophoneStreaming {
-    let engine = AVAudioEngine()
+    private(set) var engine = AVAudioEngine()
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -155,31 +159,117 @@ public final class MicStreamer: MicrophoneStreaming {
     public private(set) var running = false
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
+    /// When true (Live mode), enable Apple VoiceProcessingIO acoustic echo
+    /// cancellation and attach a shared `AVAudioPlayerNode` on the same engine
+    /// so speaker playback is cancelled out of the microphone stream.
+    public var voiceProcessing = false
+    private(set) var playbackNode: AVAudioPlayerNode?
+    private var configObserver: NSObjectProtocol?
+    private let engineLock = NSLock()
+    private let configQueue = DispatchQueue(label: "freefall.mic.config")
+
+    /// The running shared engine + player node when VoiceProcessingIO is active.
+    public var sharedPlayback: (engine: AVAudioEngine, node: AVAudioPlayerNode)? {
+        engineLock.lock()
+        defer { engineLock.unlock() }
+        guard running, let node = playbackNode else { return nil }
+        return (engine, node)
+    }
 
     public init() {}
+
+    deinit {
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
     public func start() throws {
-        guard !running else { return }
-        let input = engine.inputNode
+        engineLock.lock()
+        guard !running else {
+            engineLock.unlock()
+            return
+        }
+        // Fresh engine per capture cycle: toggling VoiceProcessing on/off on a
+        // reused AVAudioEngine can fail with CoreAudio -10875 on macOS.
+        let eng = AVAudioEngine()
+        engine = eng
+        converter = nil
+        let input = eng.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.
             _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                      &id, UInt32(MemoryLayout<UInt32>.size))
         }
-        let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
-        converter = PCMConverter(from: fmt)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        var pNode: AVAudioPlayerNode?
+        if voiceProcessing {
+            // Best effort: continue without AEC if the hardware/device refuses it.
+            try? input.setVoiceProcessingEnabled(true)
+            if #available(macOS 14.0, *), input.isVoiceProcessingEnabled {
+                input.voiceProcessingOtherAudioDuckingConfiguration = .init(
+                    enableAdvancedDucking: false,
+                    duckingLevel: .min
+                )
+            }
+            let node = AVAudioPlayerNode()
+            eng.attach(node)
+            eng.connect(node, to: eng.mainMixerNode, format: VoicePlayer.playbackFormat)
+            pNode = node
+        }
+        playbackNode = pNode
+        // Pass nil format so CoreAudio always matches the live hardware/VP
+        // format (including after route changes or toggling VoiceProcessing).
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.handle(buf) }
+        if let old = configObserver { NotificationCenter.default.removeObserver(old) }
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: eng,
+            queue: nil
+        ) { [weak self] _ in
+            self?.configQueue.async { [weak self] in
+                self?.restartAfterConfigChange(expectedEngine: eng)
+            }
+        }
         do {
-            try engine.start()
+            eng.prepare()
+            try eng.start()
         } catch {
+            if let old = configObserver {
+                NotificationCenter.default.removeObserver(old)
+                configObserver = nil
+            }
             // Left in place, this tap makes the next start install a second
             // one on bus 0, and AVAudioEngine raises an uncaught exception.
             input.removeTap(onBus: 0)
+            playbackNode = nil
+            engineLock.unlock()
             throw error
         }
         running = true
+        engineLock.unlock()
+    }
+
+    private func restartAfterConfigChange(expectedEngine: AVAudioEngine) {
+        engineLock.lock()
+        defer { engineLock.unlock() }
+        guard running, engine === expectedEngine else { return }
+        let input = expectedEngine.inputNode
+        let pNode = playbackNode
+        let wasPlaying = pNode?.isPlaying ?? false
+        input.removeTap(onBus: 0)
+        if let pNode {
+            pNode.stop()
+            expectedEngine.disconnectNodeOutput(pNode)
+            expectedEngine.connect(pNode, to: expectedEngine.mainMixerNode, format: VoicePlayer.playbackFormat)
+        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.handle(buf) }
+        expectedEngine.prepare()
+        try? expectedEngine.start()
+        if wasPlaying, let pNode, expectedEngine.isRunning {
+            pNode.play()
+        }
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -193,16 +283,33 @@ public final class MicStreamer: MicrophoneStreaming {
     }
 
     public func stop() {
-        guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        engineLock.lock()
+        guard running else {
+            engineLock.unlock()
+            return
+        }
         running = false
+        if let old = configObserver {
+            NotificationCenter.default.removeObserver(old)
+            configObserver = nil
+        }
+        let eng = engine
+        let pNode = playbackNode
+        playbackNode = nil
+        engineLock.unlock()
+
+        // Never detach playbackNode while the engine is running (throws NSException).
+        pNode?.stop()
+        eng.inputNode.removeTap(onBus: 0)
+        eng.stop()
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
-        if converter == nil { converter = PCMConverter(from: buf.format) }
+        if converter == nil || converter?.inputFormat != buf.format {
+            converter = PCMConverter(from: buf.format)
+        }
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }

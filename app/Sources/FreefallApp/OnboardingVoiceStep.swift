@@ -32,10 +32,12 @@ extension OnboardingView {
                      isOn: $state.voiceOn, hint: "Turns spoken replies on or off. Answers stay written on screen either way.")
             if state.voiceOn {
                 HStack(spacing: 12) {
-                    OBSegments(label: "Reply voice", options: [(SpeechSettings.Engine.system, "On this Mac"), (.openai, "OpenAI")],
+                    OBSegments(label: "Reply voice",
+                               options: [(SpeechSettings.Engine.system, "On this Mac"), (.openai, "OpenAI"), (.gemini, "Gemini")],
                                selection: Binding(get: { state.voiceEngine }, set: { e in
                                    state.voiceEngine = e
                                    state.voiceName = ""
+                                   state.voiceModel = ""
                                }))
                     Button { state.playTestReply() } label: {
                         Label("Play a test reply", systemImage: "speaker.wave.2.fill").labelStyle(.titleAndIcon)
@@ -50,9 +52,17 @@ extension OnboardingView {
     }
 
     var voiceNote: String {
-        if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
-        return state.keyIsSaved("OPENAI_API_KEY")
-            ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
+        switch state.voiceEngine {
+        case .system:
+            return "Spoken on this Mac. Nothing leaves it."
+        case .openai:
+            return state.keyIsSaved("OPENAI_API_KEY")
+                ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
+        case .gemini:
+            return state.keyIsSaved("GEMINI_API_KEY")
+                ? "Each reply's text goes to Google Gemini (\(state.voiceModel.isEmpty ? GeminiSpeech.defaultModel : state.voiceModel))."
+                : "Needs a Gemini key. Until then it speaks on this Mac."
+        }
     }
 
     // MARK: Speech to text

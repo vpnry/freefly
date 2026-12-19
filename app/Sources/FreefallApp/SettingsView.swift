@@ -185,6 +185,21 @@ struct SettingsView: View {
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
+            LabeledContent("Live model") {
+                Picker("", selection: Binding(
+                    get: { state.liveProvider },
+                    set: { state.setLiveProvider($0) }
+                )) {
+                    ForEach(LiveProviders.choices) { choice in
+                        Text(choice.label).tag(choice.spec)
+                    }
+                    if !LiveProviders.choices.contains(where: { $0.spec == state.liveProvider }) {
+                        Text(state.liveProvider).tag(state.liveProvider)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 248)
+            }
             ChatGPTPlanRow(state: state)
         }
     }
@@ -401,15 +416,45 @@ struct SettingsView: View {
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
+                    Text("Gemini (cloud)").tag(SpeechSettings.Engine.gemini)
                 }
                 .disabled(!state.voiceOn)
-                .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
+                .onChange(of: state.voiceEngine) { _, _ in
+                    state.voiceName = ""
+                    state.voiceModel = ""
+                }
+                if state.voiceEngine != .system {
+                    let presets = state.voiceEngine == .gemini ? SpeechSettings.geminiModels : SpeechSettings.openAIModels
+                    let defaultModel = state.voiceEngine == .gemini ? GeminiSpeech.defaultModel : OpenAISpeech.defaultModel
+                    LabeledContent("Model") {
+                        HStack(spacing: 6) {
+                            TextField(defaultModel, text: $state.voiceModel)
+                                .textFieldStyle(.roundedBorder)
+                                .font(T.mono)
+                                .frame(minWidth: 180)
+                                .accessibilityLabel("Voice model")
+                            Menu {
+                                ForEach(presets, id: \.self) { m in
+                                    Button(m) { state.voiceModel = m }
+                                }
+                            } label: {
+                                Image(systemName: "chevron.down")
+                            }
+                            .fixedSize()
+                            .accessibilityLabel("Choose voice model preset")
+                        }
+                    }
+                    .disabled(!state.voiceOn)
+                }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")
-                    if state.voiceEngine == .system {
+                    switch state.voiceEngine {
+                    case .system:
                         ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
-                    } else {
+                    case .openai:
                         ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                    case .gemini:
+                        ForEach(SpeechSettings.geminiVoices, id: \.self) { Text($0).tag($0) }
                     }
                 }
                 .disabled(!state.voiceOn)
@@ -427,15 +472,30 @@ struct SettingsView: View {
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
                 }
                 .disabled(!state.voiceOn)
-                Text(state.voiceEngine == .system
-                     ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
-                     : (KeychainStore.has(account: "OPENAI_API_KEY")
-                        ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                Text(spokenRepliesNote)
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
         .onAppear { microphoneList = state.microphones.inputDevices() }
+    }
+
+    var spokenRepliesNote: String {
+        switch state.voiceEngine {
+        case .system:
+            return "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
+        case .openai:
+            let model = state.voiceModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let shown = model.isEmpty ? OpenAISpeech.defaultModel : model
+            return KeychainStore.has(account: "OPENAI_API_KEY")
+                ? "Each reply's text goes to OpenAI (\(shown)) with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
+                : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."
+        case .gemini:
+            let model = state.voiceModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let shown = model.isEmpty ? GeminiSpeech.defaultModel : model
+            return KeychainStore.has(account: "GEMINI_API_KEY")
+                ? "Each reply's text goes to Google Gemini (\(shown)) with your Gemini key and plays as it streams. The talk keys or Esc stop it at once."
+                : "Needs a Gemini key (Settings > Models). Until then replies are spoken on this Mac."
+        }
     }
 
     @ViewState var launchAtLogin = false
