@@ -248,6 +248,9 @@ final class AppState: ObservableObject {
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
+    /// Daily Markdown conversation logs (`YYYY-MM-DD.md`).
+    @Published var saveTranscripts: Bool { didSet { defaults.set(saveTranscripts, forKey: "saveTranscripts") } }
+    @Published var transcriptsDir: String { didSet { defaults.set(transcriptsDir, forKey: "transcriptsDir") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
     @Published var pointerTolerance: PointerTolerance {
         didSet {
@@ -524,6 +527,8 @@ final class AppState: ObservableObject {
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
+        saveTranscripts = d.object(forKey: "saveTranscripts") as? Bool ?? true
+        transcriptsDir = d.string(forKey: "transcriptsDir") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
@@ -563,7 +568,58 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+            + BrainLaunch.Transcripts(enabled: saveTranscripts && !quietSessions, directory: transcriptsDir).serveArguments
+    }
+
+    var effectiveTranscriptsURL: URL {
+        let trimmed = transcriptsDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = trimmed.isEmpty ? BrainLaunch.Transcripts.defaultDirectory : trimmed
+        let expanded = (raw as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded, isDirectory: true)
+    }
+
+    var displayTranscriptsPath: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = effectiveTranscriptsURL.path
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
+
+    func setSaveTranscripts(_ on: Bool) {
+        guard saveTranscripts != on else { return }
+        saveTranscripts = on
+        brainSettingsChanged()
+    }
+
+    func setTranscriptsDir(_ path: String) {
+        let cleaned = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard transcriptsDir != cleaned else { return }
+        transcriptsDir = cleaned
+        brainSettingsChanged()
+    }
+
+    func openTranscriptsFolder() {
+        let url = effectiveTranscriptsURL
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
+    }
+
+    func chooseTranscriptsFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = effectiveTranscriptsURL
+        panel.prompt = "Choose"
+        panel.message = "Choose where Freefall saves daily Markdown conversation logs."
+        if panel.runModal() == .OK, let url = panel.url {
+            setTranscriptsDir(url.path)
+        }
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.

@@ -349,6 +349,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self._user_dirty = False
         self.closed = False
         # Full-duplex models (gemini-live-duplex-1) send no `interrupted` and
         # cancel no tool calls: the agent does both when the user talks.
@@ -363,6 +364,11 @@ class LiveAgent:
         # A benchmark can attach its own telemetry without opting into session logs.
         log_sessions = getattr(getattr(session, "cfg", None), "log_sessions", False)
         self._audio_counts = _AudioCounts() if log_sessions else None
+
+    def _flush_user_transcript(self) -> None:
+        if self._user_dirty and self.user_text.strip() and hasattr(self.s, "log_user_turn"):
+            self.s.log_user_turn(self.user_text.strip(), source="live", provider=self.backend.name)
+            self._user_dirty = False
 
     def _log_audio(self, reason: str) -> None:
         """One local record per reply or interruption. Never log PCM or transcript text."""
@@ -418,6 +424,10 @@ class LiveAgent:
         for t in others:
             t.cancel()
         await asyncio.gather(*others, return_exceptions=True)
+        self._flush_user_transcript()
+        if self.agent_text.strip() and hasattr(self.s, "log_ai_turn"):
+            self.s.log_ai_turn(self.agent_text.strip(), interrupted=True, provider=self.backend.name)
+            self.agent_text = ""
         self._log_audio("close")
         await self.backend.close()
         if not was_closed:
@@ -539,6 +549,7 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
+            self._flush_user_transcript()
             if ev.call_id and (ev.call_id in self._tool_tasks or ev.call_id in self._answered):
                 # The same call again (a reconnect that resends it): never a
                 # second click. A running call answers when it finishes.
@@ -576,12 +587,16 @@ class LiveAgent:
                     task.cancel()
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            self._user_dirty = True
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             self._telemetry("live_transcript", role="user", chars=len(ev.text), final=bool(ev.final))
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            if ev.final:
+                self._flush_user_transcript()
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
+            self._flush_user_transcript()
             if self._audio_counts is not None:
                 self._audio_counts.transcript_out_chunks += 1
             if self.heard_stop:
@@ -620,13 +635,18 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             self._telemetry("live_activity", who="user", active=ev.active)
             if ev.active:
+                self._flush_user_transcript()
                 self.user_text = ""
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
+            else:
+                self._flush_user_transcript()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self._log_audio("interrupted")
+            if self.agent_text.strip() and hasattr(s, "log_ai_turn"):
+                s.log_ai_turn(self.agent_text.strip(), interrupted=True, provider=self.backend.name)
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
             self.playing_until = NOT_PLAYING
@@ -641,8 +661,11 @@ class LiveAgent:
             self._turn_audio_bytes = 0
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            self._flush_user_transcript()
             self._log_audio("turn_complete")
             if self.agent_text.strip():
+                if hasattr(s, "log_ai_turn"):
+                    s.log_ai_turn(self.agent_text.strip(), provider=self.backend.name)
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self._telemetry(
@@ -673,6 +696,8 @@ class LiveAgent:
                 task.cancel()
         if s.clock.now() < self.playing_until + PLAYBACK_SLACK_S:
             self.playing_until = NOT_PLAYING
+            if self.agent_text.strip() and hasattr(s, "log_ai_turn"):
+                s.log_ai_turn(self.agent_text.strip(), interrupted=True, provider=self.backend.name)
             self.agent_text = ""
             self.metrics.interrupts += 1
             self._log_audio("barge_in")
@@ -695,6 +720,8 @@ class LiveAgent:
         s = self.s
         self.heard_stop = True
         self.playing_until = NOT_PLAYING
+        if self.agent_text.strip() and hasattr(s, "log_ai_turn"):
+            s.log_ai_turn(self.agent_text.strip(), interrupted=True, provider=self.backend.name)
         self.agent_text = ""
         self._log_audio("spoken_stop")
         self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})

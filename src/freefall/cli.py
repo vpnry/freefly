@@ -96,6 +96,8 @@ def _config_from_args(args) -> Config:
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
+        "transcripts_dir": getattr(args, "transcripts_dir", None),
+        "save_transcripts": False if getattr(args, "no_transcripts", False) else None,
         "pointer": getattr(args, "pointer", None),
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
@@ -1075,10 +1077,30 @@ async def _run_async(args, cfg: Config) -> int:
             return 2
         # The database outlives this process. A new request owns its notes,
         # even if a previous command left an unfinished task active.
+        from .server.dispatch import scripted
+        from .transcript_log import DEFAULT_TRANSCRIPTS_DIR, TranscriptLog
+
+        md_enabled = bool(
+            cfg.save_transcripts
+            and not scripted(cfg.provider)
+            and not (os.environ.get("PYTEST_CURRENT_TEST") and cfg.transcripts_dir == DEFAULT_TRANSCRIPTS_DIR)
+        )
+        tlog = TranscriptLog(
+            cfg.transcripts_dir,
+            tele.session_id,
+            mode="drive" if live else "dry-run",
+            model=provider.name,
+            enabled=md_enabled,
+        )
+        tlog.log_user(task_text, source="voice" if (args.voice or args.voice_file) else "typed")
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
         result = await brain.run(task_text)
+        for line in brain.said:
+            tlog.log_ai(line)
+        if result.summary and result.summary.strip() not in {s.strip() for s in brain.said}:
+            tlog.log_ai(result.summary)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -1489,6 +1511,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int, help="turn limit (default: 10 with --live, 6 in dry-run)")
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
+    r.add_argument("--transcripts-dir", help="folder for daily Markdown conversation logs (local only)")
+    r.add_argument("--no-transcripts", action="store_true", help="do not save daily Markdown conversation logs")
     r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
     r.add_argument(
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
@@ -1557,6 +1581,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
+    serve.add_argument("--transcripts-dir", help="folder for daily Markdown conversation logs (local only)")
+    serve.add_argument("--no-transcripts", action="store_true", help="do not save daily Markdown conversation logs")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
         "--only-named-hosted",

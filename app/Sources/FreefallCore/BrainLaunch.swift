@@ -449,6 +449,28 @@ public enum BrainLaunch {
     public static let notInstalledMessage =
         "Freefall could not find its brain. In the Freefall folder, run: make app"
 
+    /// Daily Markdown conversation log settings passed to `freefall serve`.
+    public struct Transcripts: Equatable, Sendable {
+        public static var defaultDirectory: String {
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Documents/Freefall/Transcripts").path
+        }
+
+        public var enabled: Bool
+        public var directory: String
+
+        public init(enabled: Bool = true, directory: String = "") {
+            self.enabled = enabled
+            self.directory = directory
+        }
+
+        public var serveArguments: [String] {
+            guard enabled else { return ["--no-transcripts"] }
+            let trimmed = directory.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : ["--transcripts-dir", trimmed]
+        }
+    }
+
     /// Turn the tail of the brain's log into one plain sentence. `bundled`:
     /// the brain shipped inside the app, so the fix is a fresh download, not
     /// `make app`.

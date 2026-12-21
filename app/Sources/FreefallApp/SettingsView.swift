@@ -110,12 +110,39 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
             startupSection
+            conversationLogsSection
             safetySection
             brainSection
             Section(header: FormHeader("Setup")) {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }
                         .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
+                }
+            }
+        }
+    }
+
+    var conversationLogsSection: some View {
+        Section(header: FormHeader("Conversation logs")) {
+            Toggle(isOn: Binding(get: { state.saveTranscripts }, set: { state.setSaveTranscripts($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Save daily Markdown transcripts")
+                    Text("Appends what you said (Live voice, Push-to-Talk, or typed) and AI replies to YYYY-MM-DD.md with a section per session. API keys are redacted; demos and self-tests are skipped.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            LabeledContent("Folder") {
+                HStack(spacing: 8) {
+                    Text(state.displayTranscriptsPath)
+                        .font(T.mono)
+                        .foregroundStyle(P.ink2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Choose…") { state.chooseTranscriptsFolder() }
+                    Button("Open Folder") { state.openTranscriptsFolder() }
+                    if !state.transcriptsDir.isEmpty {
+                        Button("Reset") { state.setTranscriptsDir("") }.buttonStyle(LinkButton())
+                    }
                 }
             }
         }

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -39,6 +40,7 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
+from ..transcript_log import DEFAULT_TRANSCRIPTS_DIR, TranscriptLog
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -390,8 +392,51 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+        md_enabled = bool(
+            getattr(cfg, "save_transcripts", True)
+            and not (
+                os.environ.get("PYTEST_CURRENT_TEST")
+                and getattr(cfg, "transcripts_dir", DEFAULT_TRANSCRIPTS_DIR) == DEFAULT_TRANSCRIPTS_DIR
+            )
+        )
+        self.transcripts = TranscriptLog(
+            getattr(cfg, "transcripts_dir", DEFAULT_TRANSCRIPTS_DIR),
+            self.id,
+            mode=self.mode,
+            model=getattr(cfg, "provider", ""),
+            enabled=md_enabled,
+        )
+        self._last_ai_logged = ""
+
+    def _transcript_active(self, provider: str | None = None) -> bool:
+        return bool(self.transcripts.enabled and not scripted(provider or self.cfg.provider))
+
+    def log_user_turn(self, text: str, source: str, provider: str | None = None) -> None:
+        if not self._transcript_active(provider):
+            return
+        if self.transcripts.log_user(text, source=source):
+            self._last_ai_logged = ""
+
+    def log_ai_turn(self, text: str, *, interrupted: bool = False, provider: str | None = None) -> None:
+        if not self._transcript_active(provider):
+            return
+        cleaned = text.strip()
+        if not cleaned:
+            return
+        if not interrupted and cleaned == self._last_ai_logged:
+            return
+        if self.transcripts.log_ai(cleaned, interrupted=interrupted):
+            self._last_ai_logged = cleaned
 
     async def emit(self, kind, **data):
+        if kind == "say" and isinstance(data.get("text"), str):
+            self.log_ai_turn(data["text"], provider=self.live.backend.name if self.live else None)
+        elif (
+            kind == "ink.draw"
+            and data.get("shape") == "answer"
+            and isinstance((data.get("params") or {}).get("text"), str)
+        ):
+            self.log_ai_turn(data["params"]["text"], provider=self.live.backend.name if self.live else None)
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -491,6 +536,7 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        self.transcripts.set_context(mode=self.mode, model=self.cfg.provider)
         await self.emit(
             "session.created",
             session=self.id,
@@ -668,6 +714,7 @@ class Session:
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            self.log_user_turn(text, source="voice")
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
@@ -811,6 +858,8 @@ class Session:
                     await self.heard(d["text"])
                 else:
                     self.request_pointer = _point(d.get("pointer"))
+                    if not replay:
+                        self.log_user_turn(d["text"], source="typed")
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
                     await self.start(d["text"], user=not replay)
@@ -1303,6 +1352,8 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
+                if result.summary and result.summary.strip() not in {s.strip() for s in b.said}:
+                    self.log_ai_turn(result.summary)
                 if result.status == "asked":
                     self.asked.add(t.id)
                 if getattr(b, "recording", None) is not None:
@@ -1541,6 +1592,7 @@ class Session:
         if n:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
+        self.transcripts.set_context(mode=self.mode, model=backend.name)
         self.drop_audio()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)

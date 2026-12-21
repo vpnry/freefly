@@ -223,4 +223,12 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+
+    @Test func transcriptsServeArguments() {
+        #expect(BrainLaunch.Transcripts(enabled: true, directory: "").serveArguments == [])
+        #expect(BrainLaunch.Transcripts(enabled: true, directory: "  ").serveArguments == [])
+        #expect(BrainLaunch.Transcripts(enabled: true, directory: "/tmp/logs").serveArguments == ["--transcripts-dir", "/tmp/logs"])
+        #expect(BrainLaunch.Transcripts(enabled: false, directory: "/tmp/logs").serveArguments == ["--no-transcripts"])
+        #expect(BrainLaunch.Transcripts.defaultDirectory.hasSuffix("/Documents/Freefall/Transcripts"))
+    }
 }

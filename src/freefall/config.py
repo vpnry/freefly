@@ -114,6 +114,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "data_dir",
         "runs_dir",
         "log_sessions",
+        "save_transcripts",
+        "transcripts_dir",
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
@@ -288,6 +290,8 @@ class Config:
     # storage
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
+    save_transcripts: bool = True  # daily YYYY-MM-DD.md conversation log (user STT/text + AI replies)
+    transcripts_dir: str = str(Path.home() / "Documents" / "Freefall" / "Transcripts")
     data_dir: str = str(Path.home() / ".freefall")
     # Per-app notes (data_dir/app-notes.json, `freefall notes`): sent to the
     # model only for the app they are written for. False: never sent. A
@@ -594,6 +598,10 @@ def load_config(
         raise ConfigError("data_dir cannot be blank (check FREEFALL_DATA_DIR or the config file)")
     if not cfg.runs_dir.strip():
         raise ConfigError("runs_dir cannot be blank (check --runs-dir, FREEFALL_RUNS_DIR or the config file)")
+    if cfg.save_transcripts and not cfg.transcripts_dir.strip():
+        raise ConfigError(
+            "transcripts_dir cannot be blank (check --transcripts-dir, FREEFALL_TRANSCRIPTS_DIR or the config file)"
+        )
     # A zero-length deque silently drops every frame. A turn needs at least one.
     if not 1 <= cfg.ring_size <= sys.maxsize:
         raise ConfigError(
