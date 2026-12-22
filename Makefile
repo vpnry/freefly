@@ -273,7 +273,7 @@ ci-secrets: tools-gitleaks
 # advisories, licenses and sources (crates.io only) with cargo-deny.
 # The ignore on the two calls that cover Pillow: CVE-2026-137940
 # (GHSA-rr9w-vmjp-9cg9, ImageMath crash), fixed upstream but in no release yet,
-# and Freefall never uses ImageMath (public #2860, dev #535). Remove together
+# and Freefall never uses ImageMath (public #2860). Remove together
 # with the Pillow bump once a release with the fix ships; `gate.py
 # audit-ignores` fails once it does, or once the pin moves with the ignore left.
 ci-deps: tools-python tools-cargo-deny

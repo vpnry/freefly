@@ -227,9 +227,10 @@ def failure_message(result) -> str:
             "(for example a system shortcut, which Background and Private mode never send)"
         )
     elif result.status == "stuck":
-        # The repeat guard's reason quotes the repeated lines, which can hold
+        # The repeat guard's error quotes the repeated lines, which can hold
         # text the model typed: never echoed to the overlay, History or log.
-        text = "Stopped: the same actions kept repeating without progress"
+        # Its stuck_reason is plain words with no typed text.
+        text = "Stopped: " + (getattr(result, "stuck_reason", "") or "the same actions kept repeating without progress")
     elif result.status == "stopped":
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:
@@ -1329,7 +1330,11 @@ class Session:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
-                            b = self.planning = self.brain(planning=True)
+                            replayed, b = b, self.brain(planning=True)
+                            self.planning = b
+                            # What the routine sent still counts: the planner
+                            # asks before sending again (public #95).
+                            b.carry_sends(replayed)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)

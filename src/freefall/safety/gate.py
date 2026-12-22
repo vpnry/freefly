@@ -1442,7 +1442,7 @@ SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown
 # Text inputs as the clients report them (macOS AX roles; "field", "combobox"
 # and "document" from Windows UIA and Linux AT-SPI). Return in one can send a
 # message, submit a form or post: a chat composer is a text area like any
-# other (dev #353).
+# other.
 TEXT_INPUT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox", "document"}
 # Single-line inputs, where a search or address field's Return only searches
 # or opens the address. A text area or document is never one of these.
@@ -1823,6 +1823,9 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    # Asks even with confirmations off: the brain's own check that a later
+    # turn is about to send a message again (public #95).
+    force: bool = False
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -2201,7 +2204,7 @@ class SafetyGate:
             if not floor and presses_return(cmd):
                 # A known text field with focus is no reason to trust the
                 # score: Return in a chat composer sends, and a low score let
-                # it run (dev #353). It asks like unknown focus does, unless
+                # it run. It asks like unknown focus does, unless
                 # the field is a single-line search or address field, or a
                 # plain Return (Shift at most) in a document or text area of
                 # an editor app the client named.
@@ -2256,7 +2259,7 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
-        if v.action == "confirm" and not self.confirmations:
+        if v.action == "confirm" and not self.confirmations and not v.force:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
