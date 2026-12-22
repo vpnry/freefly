@@ -17,6 +17,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import draw, instant
+from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -1080,7 +1081,7 @@ class Session:
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
-        sink.held.keys = list(self.state.get("held", []))
+        sync_held(sink.held, self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),

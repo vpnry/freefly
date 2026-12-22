@@ -37,7 +37,20 @@ STALE = [
     "1,200+",
     "190+ forks",
     "Freefall is built from source today",
+    # Star and fork counts from 17 Dec 2026: Freefall, Opensky, DeskDive.
+    "24,000+",
+    "4,300+ forks",
+    "4,400+ stars",
+    "2,000+ stars, 226 forks",
 ]
+
+# A star or fork count, such as "38,000+ GitHub stars" or "530+ forks".
+COUNT = re.compile(r"\b\d[\d,]*(\+?)\s+(?:GitHub\s+)?(?:stars|forks)\b")
+# "As of 21 Dec 2026" or "(21 Dec 2026)".
+DATED = re.compile(r"(?:\b[Aa]s of |\()\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 20\d\d\b")
+# How far, in page text without tags, a count may sit from its date: the same
+# sentence, or a table row under a dated caption.
+NEAR = 1500
 
 
 def pages():
@@ -52,6 +65,21 @@ def test_no_page_repeats_pre_release_platform_facts():
         if phrase in p.read_text(encoding="utf-8")
     ]
     assert found == []
+
+
+def test_star_and_fork_counts_are_rounded_down_with_a_plus_and_dated():
+    """Counts move daily, so each one reads as a floor ("4,900+") with a date near it."""
+    bare, undated = [], []
+    for p in pages():
+        text = re.sub(r"<[^>]+>", "", p.read_text(encoding="utf-8"))
+        for m in COUNT.finditer(text):
+            where = f"{p.relative_to(SITE)}: {m.group(0)}"
+            if not m.group(1):
+                bare.append(where)
+            if not DATED.search(text[max(0, m.start() - NEAR) : m.end() + NEAR]):
+                undated.append(where)
+    assert bare == []
+    assert undated == []
 
 
 def test_comparison_pages_answer_first_with_all_three_platforms():

@@ -1748,7 +1748,12 @@ def serve_notes(cfg: Config) -> list[str]:
         cfg.stt = "off"
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
-    if not _vendor_has_key(cfg, cfg.provider):
+    from .providers import spec_problem
+
+    if why := spec_problem(cfg.provider):
+        # public #2487: said at start, not as a bad_event on the first request.
+        notes.append(f"{why}: every request will fail until you name one, then restart this brain")
+    elif not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
         if from_app is not None:
             notes.append(

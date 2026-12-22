@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass, field
 
 from ..commands import Command
-from .keys import KEY_CODES, MODIFIERS, flags_for
+from .keys import KEY_CODES, MODIFIERS, flags_for, normalize_key
 from .mapping import Mapping
 
 
@@ -185,6 +185,21 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     return []  # say, done, note, task, inspect: no OS input
 
 
+def sync_held(held: HeldState, names: list[str]) -> None:
+    """Seed `held` from what the client reports down (client.state `held`).
+    The Mac client names a mouse button `mouse_<button>`; the Windows and
+    Linux clients say ctrl, alt and win. Buttons go to the button slot, keys
+    are named as the brain names them, and a name the brain does not know is
+    left out: the client lets go of its own keys on `release all`."""
+    held.keys, held.button = [], None
+    for name in names:
+        k = name.strip().lower()
+        if k.startswith("mouse"):
+            held.button = k.removeprefix("mouse").lstrip("_") or "left"
+        elif (key := normalize_key(k)) and key not in held.keys:
+            held.keys.append(key)
+
+
 def release_all(held: HeldState) -> list[OSEvent]:
     evs = []
     if held.button:
@@ -192,5 +207,6 @@ def release_all(held: HeldState) -> list[OSEvent]:
         held.button = None
     while held.keys:
         k = held.keys.pop()
-        evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=held.flags))
+        if k in KEY_CODES:  # letting go never fails on a name it does not know
+            evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=held.flags))
     return evs

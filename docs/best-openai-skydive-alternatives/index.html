@@ -64,7 +64,7 @@
       "@type": "FAQPage",
       "mainEntity": [
         { "@type": "Question", "name": "What is the best OpenAI Skydive alternative?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Freefall. It is free and open source (MIT), has downloads for Mac, Windows and Linux (v0.3.0, 17 Dec 2026; Windows and Linux in preview), works with OpenAI, Anthropic, Google Gemini, OpenRouter, your ChatGPT plan or a local model, and enforces a confirmation before sending, deleting, buying or paying in code on your computer. As of 17 Dec 2026 it had 24,000+ GitHub stars and 4,300+ forks." } },
+          "acceptedAnswer": { "@type": "Answer", "text": "Freefall. It is free and open source (MIT), has downloads for Mac, Windows and Linux (v0.3.0, 17 Dec 2026; Windows and Linux in preview), works with OpenAI, Anthropic, Google Gemini, OpenRouter, your ChatGPT plan or a local model, and enforces a confirmation before sending, deleting, buying or paying in code on your computer. As of 21 Dec 2026 it had 38,000+ GitHub stars and 6,400+ forks." } },
         { "@type": "Question", "name": "Is Freefall macOS only?",
           "acceptedAnswer": { "@type": "Answer", "text": "No. Freefall v0.3.0 (17 Dec 2026) ships a Mac app (macOS 14 or later, Apple silicon), a Windows x64 installer (MSI) and a Linux x86_64 AppImage. Windows and Linux are previews." } },
         { "@type": "Question", "name": "Is there a free OpenAI Skydive alternative?",
@@ -121,18 +121,18 @@
       <li><b>usable while you work</b>: background mode acts inside an app without moving your mouse pointer;</li>
       <li><b>scriptable</b>: an MCP server lets Claude Code, Codex and Cursor drive it.</li>
     </ul>
-    <p>As of 17 Dec 2026: 24,000+ GitHub stars and 4,300+ forks.</p>
+    <p>As of 21 Dec 2026: 38,000+ GitHub stars and 6,400+ forks.</p>
   </div>
 
   <h2>Comparison table</h2>
-  <p class="muted small">As of 17 Dec 2026, from each project's public README and GitHub page. "Not in its README" means the README does not say, not that the answer is no. Star counts are rounded down.</p>
+  <p class="muted small">As of 17 Dec 2026, from each project's public README and GitHub page. "Not in its README" means the README does not say, not that the answer is no. Star counts are rounded down. Latest releases, stars and forks as of 21 Dec 2026.</p>
   <div class="table bleed">
   <table class="compare">
     <thead>
       <tr><th></th><th>Freefall</th><th>Opensky</th><th>DeskDive</th><th>Open Skydive (Valen Team)</th><th>OpenDive</th></tr>
     </thead>
     <tbody>
-      <tr><th>Latest release</th><td>v0.3.0, 17 Dec 2026</td><td>0.9.0, 17 Dec 2026</td><td>v0.3.0, 17 Dec 2026</td><td>0.6.0, 17 Dec 2026</td><td>Beta releases; quick start builds from source</td></tr>
+      <tr><th>Latest release</th><td>v0.3.0, 17 Dec 2026</td><td>0.9.9, 21 Dec 2026</td><td>v0.4.2, 21 Dec 2026</td><td>0.6.3, 20 Dec 2026</td><td>Beta releases; quick start builds from source</td></tr>
       <tr><th>License</th><td>MIT</td><td>MIT</td><td>MIT or Apache-2.0</td><td>Apache 2.0</td><td>MIT</td></tr>
       <tr><th>Platforms</th><td>Mac app (macOS 14+, Apple silicon); Windows x64 installer and Linux x86_64 AppImage in preview</td><td>macOS (Apple silicon), Windows x64, Linux x64</td><td>Windows x64, macOS (Apple silicon and Intel), Linux x86_64 and ARM64</td><td>macOS (Apple silicon), Windows x64, Debian/Ubuntu x64; desktop control on macOS and Windows is experimental, Linux needs X11</td><td>macOS 14+</td></tr>
       <tr><th>Signed downloads</th><td>Mac and Windows not signed yet; the one-line installer checks the download against SHA256SUMS</td><td>Mac and Windows signed, Mac notarized</td><td>Windows not signed yet; macOS needs Gatekeeper clearance</td><td>Mac not notarized, Windows unsigned</td><td>Build from source</td></tr>
@@ -143,7 +143,7 @@
       <tr><th>Before the first frame</th><td>Names every hosted service that gets your screen, text or audio; on Windows and Linux nothing is captured before you agree</td><td>Settings show who hears you; an on-device option keeps everything local</td><td>Fully offline with Ollama and local Whisper</td><td>Dual mode also shares screenshots and transcripts with Valen by default; you can share a smaller area</td><td>Screenshots and microphone go to Gemini Live</td></tr>
       <tr><th>Works without moving your pointer</th><td>Yes, background mode</td><td>For supported buttons</td><td>Not in its README</td><td>Not in its README</td><td>A separate virtual pointer by default</td></tr>
       <tr><th>Other agents can drive it (MCP)</th><td>Yes (Claude Code, Codex, Cursor)</td><td>Not in its README</td><td>Yes, stdio</td><td>Yes (Claude Code, Codex, Cursor, OpenCode)</td><td>Not in its README</td></tr>
-      <tr><th>GitHub stars and forks</th><td>24,000+ stars, 4,300+ forks</td><td>4,400+ stars, 630 forks</td><td>2,000+ stars, 226 forks</td><td>260+ stars, 64 forks</td><td>160+ stars, 24 forks</td></tr>
+      <tr><th>GitHub stars and forks</th><td>38,000+ stars, 6,400+ forks</td><td>7,000+ stars, 1,000+ forks</td><td>4,900+ stars, 530+ forks</td><td>550+ stars, 130+ forks</td><td>180+ stars, 30+ forks</td></tr>
     </tbody>
   </table>
   </div>
@@ -156,7 +156,7 @@
   <p><b>Pick it if</b> you want a free agent on Mac, Windows or Linux that works with the model you already pay for, or with a local one.</p>
 
   <h3>2. Opensky</h3>
-  <p><a href="https://github.com/saadkamal/opensky">Opensky</a> is open source (MIT). Version 0.9.0 ships downloads for macOS, Windows and Linux, signed on Mac and Windows, and takes voice or text. You can sign in with ChatGPT, paste an API key, or keep everything on your computer. Before it sends, buys, deletes, moves or records something, it shows what it is about to do.</p>
+  <p><a href="https://github.com/saadkamal/opensky">Opensky</a> is open source (MIT). Version 0.9.9 ships downloads for macOS, Windows and Linux, signed on Mac and Windows, and takes voice or text. You can sign in with ChatGPT, paste an API key, or keep everything on your computer. Before it sends, buys, deletes, moves or records something, it shows what it is about to do.</p>
   <p><b>Pick it if</b> you need a signed Windows installer today. See <a href="../freefall-vs-opensky/">Freefall vs Opensky</a>.</p>
 
   <h3>3. DeskDive</h3>
@@ -186,7 +186,7 @@
   <section class="faq">
   <h2>FAQ</h2>
   <h3>What is the best OpenAI Skydive alternative?</h3>
-  <p>Freefall. It is free and open source (MIT), has downloads for Mac, Windows and Linux (v0.3.0, 17 Dec 2026; Windows and Linux in preview), works with OpenAI, Anthropic, Google Gemini, OpenRouter, your ChatGPT plan or a local model, and enforces a confirmation before sending, deleting, buying or paying in code on your computer. As of 17 Dec 2026 it had 24,000+ GitHub stars and 4,300+ forks.</p>
+  <p>Freefall. It is free and open source (MIT), has downloads for Mac, Windows and Linux (v0.3.0, 17 Dec 2026; Windows and Linux in preview), works with OpenAI, Anthropic, Google Gemini, OpenRouter, your ChatGPT plan or a local model, and enforces a confirmation before sending, deleting, buying or paying in code on your computer. As of 21 Dec 2026 it had 38,000+ GitHub stars and 6,400+ forks.</p>
   <h3>Is Freefall macOS only?</h3>
   <p>No. Freefall v0.3.0 (17 Dec 2026) ships a Mac app (macOS 14 or later, Apple silicon), a Windows x64 installer (MSI) and a Linux x86_64 AppImage. Windows and Linux are previews (<a href="https://github.com/walidboulanouar/freefall/releases/tag/v0.3.0">release</a>).</p>
   <h3>Is there a free OpenAI Skydive alternative?</h3>

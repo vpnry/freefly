@@ -66,9 +66,15 @@ class LocalModel:
     kind: str  # onnx-asr's model type
     variant: str  # the file name suffix onnx-asr looks for
     languages: tuple[str, ...] = ()  # must be told the language, one of these; () detects it
+    # Older revisions that also serve some of these exact files, tried in order
+    # when `revision` answers 404 or other bytes: upstream repos rewrite their
+    # history, and the hashes, not the revision, decide what is installed.
+    older: tuple[str, ...] = ()
 
 
 MODELS = {
+    # 0.3.0 pinned 36f28a2, which upstream removed on 17 Dec 2026. 676e7df
+    # serves the same four files byte for byte.
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
@@ -89,9 +95,15 @@ MODELS = {
         },
         "nemo-conformer-tdt",
         "int8",
+        older=(
+            "52f237ef8ceb35228717b31a9f689eec2b5d704b",  # config.json and vocab.txt
+            "30888a17aa193ffcca9f8c9348bc03cee370bcc5",  # vocab.txt and both weights
+        ),
     ),
     # The int8 encoder invents text on CPUs without VNNI (Intel Macs), so this
-    # pairs the full-precision encoder with the int8 decoder.
+    # pairs the full-precision encoder with the int8 decoder. 0.3.0 pinned
+    # a9b578f, which upstream removed; no revision left serves its weights, so
+    # these are a5a8427's re-exported weights (checked by transcribing).
     "canary:180m-flash": LocalModel(
         "canary-180m-flash-mix",
         "istupakov/canary-180m-flash-onnx",
@@ -293,18 +305,29 @@ def install(
                         yield chunk
 
             sources = [target, *(d / model.folder / remote for d in roots)]
+            gone = 0
+            revisions = (model.revision, *model.older)
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
-                if not ok:
+                for revision in () if ok else revisions:
                     with client.stream(
-                        "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
+                        "GET", f"https://huggingface.co/{model.repo}/resolve/{revision}/{remote}"
                     ) as resp:
+                        if resp.status_code == 404:
+                            gone += 1
+                            continue
                         resp.raise_for_status()
-                        ok = save(resp.iter_bytes(CHUNK))
+                        if ok := save(resp.iter_bytes(CHUNK)):
+                            break
             except httpx.HTTPError as exc:
                 raise LocalSpeechError(
                     f"Download failed ({type(exc).__name__}). Check your connection and try again."
                 ) from exc
+            if not ok and gone == len(revisions):
+                raise LocalSpeechError(
+                    f"The file {name} of {spec} is no longer where this version of Freefall downloads it from "
+                    "(the model's publisher moved it). Update Freefall, or pick another speech model."
+                )
             if not ok:
                 raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
             done += size
