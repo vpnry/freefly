@@ -421,6 +421,8 @@
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},
+        "confirmed": {"description": "The user said yes to this line (the brain asked first). A client refuses to type into a password field without it, with `secure_field` and nothing typed; the brain then asks and sends the line again with this flag.",
+                      "type": "boolean"},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}

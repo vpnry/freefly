@@ -492,3 +492,27 @@ def test_space_in_a_field_named_for_sending_is_not_a_send():
     brain._focused = lambda: [{"role": "AXTextField", "placeholder": "Send a message"}]
     asyncio.run(brain.run("finish the feedback form"))
     assert asked == []
+
+
+# Verdict.force also marks credentials, signatures and payments,
+# which ask with confirmations off. Only a resend says "not sent again".
+def test_a_refused_payment_is_not_called_a_second_send():
+    brain, _, asked, ks = _brain(["click 100 100\n"], max_turns=1)
+    pay = {"role": "AXButton", "title": "Pay now", "x": 90, "y": 90, "w": 20, "h": 20}
+    brain._hit = lambda x, y: pay if (x, y) == (100, 100) else None
+    asyncio.run(brain.run("pay the invoice"))
+    assert len(asked) == 1 and asked[0][1].startswith("always asks: payment"), asked
+    assert "not sent again" not in (ks.reason or "") and "denied" in (ks.reason or ""), ks.reason
+    assert not any("would send again" in f for f in brain.feedback)
+
+
+def test_a_payment_that_sends_again_keeps_the_payment_reason_first():
+    """Send $20 is a send and a payment. The second one asks with both
+    reasons, the payment first; a no stops it as a second send."""
+    brain, _, asked, ks = _brain(["click 100 100\n", "click 100 100\n"], answers=[True, False], max_turns=2)
+    send = {"role": "AXButton", "title": "Send $20", "x": 90, "y": 90, "w": 20, "h": 20}
+    brain._hit = lambda x, y: send if (x, y) == (100, 100) else None
+    asyncio.run(brain.run("send Sam twenty dollars"))
+    assert len(asked) == 2 and asked[0][1].startswith("always asks: payment"), asked
+    assert asked[1][1].startswith("always asks: payment") and "sends again" in asked[1][1], asked
+    assert "not sent again" in (ks.reason or ""), ks.reason

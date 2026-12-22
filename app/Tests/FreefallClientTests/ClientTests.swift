@@ -78,6 +78,7 @@ import Testing
         e.frontmostWait = 0.05
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = { _ in true }
+        e.typesIntoSecureField = { false }  // not a password field (the stub pid cannot be read)
         var clicks = 0
         let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                     clickCenter: { clicks += 1; return ExecOutcome(ok: true, via: "stub-click") })
@@ -105,6 +106,7 @@ import Testing
         e.frontmostWait = 0
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = alive
+        e.typesIntoSecureField = { false }  // not a password field (the stub pid cannot be read)
         return (e, poster)
     }
 
@@ -162,6 +164,7 @@ import Testing
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = { _ in true }
         e.restrictClicksToTarget = mode == .drive
+        e.typesIntoSecureField = { false }  // not a password field (the stub pid cannot be read)
         return (e, poster)
     }
 
@@ -328,6 +331,97 @@ import Testing
         // The wire field decodes.
         let wire = try? JSONDecoder().decode(WireCommand.self, from: Data(#"{"cmd_id":"c","line":"press #1","ax_only":true}"#.utf8))
         #expect(wire?.ax_only == true)
+    }
+
+    @Test func typingIntoAPasswordFieldNeedsTheUsersYes() {
+        // Fail closed: a `type` line whose keys would land in a password
+        // field is refused, with nothing typed, unless the brain sent it with
+        // `confirmed` (the user said yes to it). In Background and Drive.
+        for mode in [InputMode.background, .drive] {
+            let poster = RecordingPoster()
+            let e = Executor(mode: mode, targetApp: nil, poster: poster)
+            e.preferAX = false  // never AX-type into a real app here; keys go to the recording poster
+            e.typesIntoSecureField = { true }
+            let out = e.execute(.type(text: "hunter2"), mapping: nil)
+            #expect(!out.ok && out.error == "secure_field")
+            #expect(poster.log.isEmpty && e.postedCount == 0)
+            // With the yes, the line is not refused for the field.
+            let yes = e.execute(.type(text: "hunter2"), mapping: nil, confirmed: true)
+            #expect(yes.error != "secure_field")
+            // An ordinary field types without the flag.
+            e.typesIntoSecureField = { false }
+            #expect(e.execute(.type(text: "Jev"), mapping: nil).error != "secure_field")
+        }
+        // Dry-run posts nothing, so it never needs the check.
+        let dry = Executor(mode: .dryRun, targetApp: nil, poster: RecordingPoster())
+        dry.typesIntoSecureField = { Issue.record("no AX read in dry-run"); return true }
+        #expect(dry.execute(.type(text: "hunter2"), mapping: nil).ok)
+        // The wire field decodes.
+        let wire = try? JSONDecoder().decode(WireCommand.self, from: Data(#"{"cmd_id":"c","line":"type \"x\"","confirmed":true}"#.utf8))
+        #expect(wire?.confirmed == true)
+    }
+
+    @Test func returnOrSpaceIntoAPasswordFieldNeedsTheUsersYes() {
+        // Found in review: Return submits the password and
+        // Space presses what has focus, so they are refused like `type`.
+        for mode in [InputMode.background, .drive] {
+            let poster = RecordingPoster()
+            let e = Executor(mode: mode, targetApp: nil, poster: poster)
+            e.preferAX = false
+            e.typesIntoSecureField = { true }
+            let submits: [Command] = [.press(keys: ["return"]), .press(keys: ["space"]), .press(keys: ["shift", "return"]),
+                                      .press(keys: ["cmd", "return"]), .press(keys: ["enter"]), .press(keys: ["shift", "space"]),
+                                      .hold(key: "return"), .hold(key: "space")]
+            for cmd in submits {
+                let out = e.execute(cmd, mapping: nil)
+                #expect(!out.ok && out.error == "secure_field", "\(cmd)")
+            }
+            #expect(poster.log.isEmpty && e.postedCount == 0)  // nothing went out
+            for cmd in submits {
+                #expect(e.execute(cmd, mapping: nil, confirmed: true).error != "secure_field", "\(cmd)")
+            }
+            // Other keys are not refused for the field.
+            let other = Executor(mode: mode, targetApp: nil, poster: RecordingPoster())
+            other.typesIntoSecureField = { Issue.record("no focus read for \(mode)"); return true }
+            for cmd: Command in [.press(keys: ["tab"]), .press(keys: ["cmd", "c"]), .press(keys: ["cmd", "space"]),
+                                 .press(keys: ["control", "space"]), .hold(key: "shift")] {
+                #expect(other.execute(cmd, mapping: nil).error != "secure_field", "\(cmd)")
+            }
+        }
+    }
+
+    @Test func aFocusReadThatFailsCountsAsAPasswordField() {
+        // review finding 5: no app to read, an AX error or timeout, or a
+        // web page that does not say where its focus is, must refuse (the
+        // brain then asks), never type as if it were an ordinary field.
+        typealias F = SecureFieldMask.FocusedField
+        let reads: [(F, Bool)] = [
+            (.none, false), (.secure(CGRect(x: 0, y: 0, width: 10, height: 10)), true), (.noBounds, true),
+            (.unknown, true), (.noAccess, true), (.hiddenPage, true), (.webArea(page: 7), true),
+        ]
+        for (read, refused) in reads {
+            #expect(Executor.secureOrUnread(pid: 42, lastSecure: false, read: { _ in read }) == refused, "\(read)")
+        }
+        #expect(Executor.secureOrUnread(pid: nil, lastSecure: false, read: { _ in .none }))  // no app found
+        #expect(Executor.secureOrUnread(pid: 42, lastSecure: true, read: { _ in .none }))  // the last click focused one
+    }
+
+    @Test func aWebPageWithNoPasswordFieldTypesWithoutAYes() {
+        // Found in review: a page that does not say where its
+        // focus is types once a check of the whole page found no password field
+        // (the frame mask's check). Any other result, or a hidden page, refuses.
+        var asked: [Int] = []
+        let clean = Executor.secureOrUnread(pid: 42, lastSecure: false, read: { _ in .webArea(page: 7) },
+                                            pageClean: { asked.append($0); return true })
+        #expect(!clean && asked == [7])
+        #expect(Executor.secureOrUnread(pid: 42, lastSecure: false, read: { _ in .webArea(page: 7) },
+                                        pageClean: { _ in false }))
+        #expect(Executor.secureOrUnread(pid: 42, lastSecure: false, read: { _ in .hiddenPage },
+                                        pageClean: { _ in Issue.record("no page to check"); return true }))
+        #expect(Executor.secureOrUnread(pid: 42, lastSecure: true, read: { _ in .webArea(page: 7) },
+                                        pageClean: { _ in true }))  // the last click focused a password field
+        #expect(Executor.secureOrUnread(pid: nil, lastSecure: false, read: { _ in .webArea(page: 7) },
+                                        pageClean: { _ in true }))
     }
 
     @Test func backgroundTypeIntoElementKeepsItsKeyFallback() {
