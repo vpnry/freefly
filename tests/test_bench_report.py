@@ -100,3 +100,52 @@ def test_check_rejects_drift_in_picks_alone(report, monkeypatch, tmp_path):
     assert report.main() == 1
     report.PICKS.write_text("{}")
     assert report.main() == 1
+
+
+def test_every_shipped_speed_file_labels_itself_a_simulator_run(report):
+    for p in sorted(report.RUNS.glob("*.json")):
+        data = json.loads(p.read_text(encoding="utf-8"))
+        assert data["kind"] == "simulator" and data["not_a_real_model_run"] is True, p.name
+        assert data["model"] == ("none" if data["args"].get("replay") else "stub"), p.name
+        if data["model"] == "stub" and data["planner"] == "fake:scripted":
+            assert data["stub_delay_ms"] == float(data["args"]["ttft_ms"]), p.name
+    # The push-to-talk run with a fixed stub wait is the one most easily quoted as a model's speed.
+    measured = json.loads((report.RUNS / "speed-release-measured-model.json").read_text(encoding="utf-8"))
+    assert (measured["model"], measured["stub_delay_ms"]) == ("stub", 1200.0)
+
+
+def test_every_simulator_table_carries_the_plain_line_and_the_real_runs_are_named(report):
+    page = report.render()
+    blocks = page.split("\n### ")[1:]
+    assert len(blocks) == sum(len(sec.steps) for sec in report.SECTIONS)
+    for block in blocks:
+        note = "not a real model run" in block or "**Simulator run, no model**" in block
+        assert "**Simulator run, " in block and note, block[:80]
+        assert "scripts/bench_speed.py" in block, block[:80]  # the command that made it
+    head = page.split("## Offline speed tests")[0]
+    assert "**Real model runs.**" in head and "not a real model run" not in head
+    for sec in report.SECTIONS:
+        assert "real model" not in sec.title.lower(), sec.title
+        for step in sec.steps:
+            assert "real model" not in step.title.lower(), step.title
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d: d.pop("kind"),
+        lambda d: d.update(not_a_real_model_run=False),
+        lambda d: d.update(model="gpt"),
+        lambda d: d.update(stub_delay_ms=5),
+    ],
+)
+def test_a_file_that_does_not_say_it_is_a_simulator_run_is_not_rendered(report, tmp_path, change):
+    import shutil
+
+    shutil.copytree(report.RUNS, tmp_path / "runs")
+    path = tmp_path / "runs" / "speed-release-measured-model.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="speed-release-measured-model"):
+        report.render(tmp_path / "runs")
