@@ -207,6 +207,9 @@ def test_the_decider_sees_the_dialog_text():
         "भेजें",
         "भुगतान करें",
         "सबमिट करें",  # hi
+        "Bhejein",
+        "Hata dein",
+        "Bhugtan karein",  # hi in Latin script
         "删除",
         "发送",
         "提交",

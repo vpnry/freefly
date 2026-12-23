@@ -80,7 +80,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, SORTED_ORDER, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -1858,6 +1858,11 @@ _PAYMENT_NAMES = (
     r"\breview (?:your |my |the )?order\b|"
     r"\bpagar\b|\bpago\b|\bcomprar|\bpayer\b|paiement|\bachet(?:er|ez)\b|\bachat|bezahl|zahlung|\bzahlen\b|\bkaufen|"
     r"\bbestellen|pagamento|оплат|купить|заказать|دفع|شراء|भुगतान|खरीद|"
+    # The same in Hindi typed in Latin script: "Bhugtan karein", "Abhi
+    # kharidein", "Order karo" (Pay, Buy now, Place order).
+    r"\bbhugtaa?n\b|\bkhar(?:i|ee)d(?:o|iye|ein|en|na)\b|\bkhar(?:i|ee)d (?:lo|lijiye|len|lein|do|dijiye|dein)\b|"
+    # Not putting a list in order ("Alphabetical order karo").
+    rf"{SORTED_ORDER}\border (?:place )?(?:karo|kardo|karein|karen|kijiye|kar (?:do|dijiye|dein|den))\b|"
     r"支付|付款|购买|購買|下单|購入|支払|注文|결제|구매|주문|"
     # Buy, Place order and Checkout in the other languages of the offline
     # check: de, fr, es/pt, it, nl, pl, tr, id, sv, fi, cs, hu, vi, ru, ar,
