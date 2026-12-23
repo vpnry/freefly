@@ -5,6 +5,8 @@
 #                                      none is running, then the client
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
+#   Freefall.AppImage stop             stop the running client (works on every
+#                                      desktop; bind it to a key)
 #
 # Client flags: freefall-linux --help. Dry-run is the default mode; full
 # screen is the default capture, --private NAME binds one app instead.
@@ -55,6 +57,9 @@ need_pipewire() {
 case "${1:-}" in
   brain) shift; brain "$@" ;;
   client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
+  # Only writes the stop file: no brain is started and no screen is opened
+  # (the client binary still needs PipeWire's library to load).
+  stop) shift; need_pipewire; exec "$CLIENT" stop "$@" ;;
 esac
 
 need_pipewire
