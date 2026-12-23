@@ -192,6 +192,13 @@ final class AppState: ObservableObject {
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    /// Settings > Privacy: black out password manager windows in every frame (on by default).
+    @Published var hidePasswordManagers: Bool {
+        didSet {
+            defaults.set(hidePasswordManagers, forKey: "hidePasswordManagers")
+            captureChanged(oldValue != hidePasswordManagers)
+        }
+    }
     /// Drawings (Settings > General): the model may draw on screen, sees its
     /// own drawings in the frames (on by default, so it can check them), and
     /// the companion glides at this speed.
@@ -514,6 +521,7 @@ final class AppState: ObservableObject {
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
+        hidePasswordManagers = d.object(forKey: "hidePasswordManagers") as? Bool ?? true
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
@@ -989,6 +997,7 @@ final class AppState: ObservableObject {
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
+        cfg.capture.hidePasswordManagers = hidePasswordManagers
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)
@@ -1622,6 +1631,31 @@ final class AppState: ObservableObject {
 }
 
 extension Step {
+    /// What history.json keeps of this step: a typed value only as its length
+    /// ("Typed 12 chars"), never the text. The step on screen keeps the words
+    /// until the app quits. Older files lose their typed text on the next save.
+    /// The text this step typed, nil for any other step.
+    var typedText: String? {
+        switch CommandParser.parse(line)?.command {
+        case .type(let t)?, .typeElement(_, let t)?: return t
+        default: return nil
+        }
+    }
+
+    var persisted: Step {
+        let n: Int, prefix: String
+        switch CommandParser.parse(line)?.command {
+        case .type(let t)?: (n, prefix) = (t.unicodeScalars.count, "type")
+        case .typeElement(let el, let t)?: (n, prefix) = (t.unicodeScalars.count, "type #\(el)")
+        default: return self
+        }
+        var s = self
+        let chars = n == 1 ? "char" : "chars"
+        s.line = "\(prefix) [typed \(n) \(chars)]"
+        s.text = "Typed \(n) \(chars)"
+        return s
+    }
+
     /// Plain words for a command line ("click 712 116" -> "Clicked").
     static func words(for line: String) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
@@ -1663,7 +1697,54 @@ enum HistoryStore {
     }
     static func save(_ t: [TaskRecord], session: String?) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+        if let d = encoded(t, session: session) { try? d.write(to: url, options: .atomic) }
+    }
+    /// The file's bytes: the kept records, each typed value only as its length.
+    static func encoded(_ t: [TaskRecord], session: String?) -> Data? {
+        try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session).map(\.persisted))
+    }
+}
+
+extension TaskRecord {
+    /// What history.json keeps of this record: its steps' typed text as
+    /// lengths, the values those steps typed scrubbed from its notes (a done
+    /// summary may quote one), and a request that was itself typing (the
+    /// instant `type hello world`) as `type [typed 11 chars]`. Any other
+    /// title stays as asked: Replay runs it again.
+    var persisted: TaskRecord {
+        let typed = steps.compactMap(\.typedText)
+        var r = self
+        r.steps = steps.map(\.persisted)
+        r.notes = notes.map { Self.scrub($0, values: typed) }
+        if let value = Self.typedRequest(title), typed.contains(value) {
+            r.title = "\(title.split(separator: " ", maxSplits: 1)[0]) \(Self.length(value))"
+        }
+        return r
+    }
+
+    /// A title saved as a length: Replay has nothing to run.
+    var titleIsRedacted: Bool { title.contains("[typed ") }
+
+    static func length(_ v: String) -> String {
+        let n = v.unicodeScalars.count
+        return "[typed \(n) \(n == 1 ? "char" : "chars")]"
+    }
+
+    /// `type X` / `write X` (X quoted or not): X, else nil.
+    static func typedRequest(_ title: String) -> String? {
+        let parts = title.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
+        guard parts.count == 2, ["type", "write"].contains(parts[0].lowercased()) else { return nil }
+        var rest = String(parts[1])
+        if let f = rest.first, let l = rest.last, rest.count >= 2, "\"'“‘".contains(f), "\"'”’".contains(l) {
+            rest = String(rest.dropFirst().dropLast())
+        }
+        return rest.isEmpty ? nil : rest
+    }
+
+    /// `s` with each value (3 characters or more, longest first) as its length.
+    static func scrub(_ s: String, values: [String]) -> String {
+        values.filter { $0.unicodeScalars.count >= 3 }.sorted { $0.count > $1.count }
+            .reduce(s) { $0.replacingOccurrences(of: $1, with: length($1)) }
     }
 }
 

@@ -1,3 +1,4 @@
+import AppKit
 import CoreImage
 import CoreMedia
 import Foundation
@@ -41,6 +42,9 @@ public struct CaptureOptions: Sendable {
     public var heartbeat: Double = 1.0
     /// Let the model see Freefall's own windows (overlay, popover).
     public var includeOwnWindows = false
+    /// Black out password manager windows (PasswordManagers) in every frame,
+    /// on the whole screen and in Private mode. On unless Settings turns it off.
+    public var hidePasswordManagers = true
     /// `screen`: the whole display, every window. `app` (Private mode): only
     /// `targetApp`'s windows, masked; nothing at all without a target app.
     public var mode: CaptureMode = .defaultMode
@@ -486,6 +490,27 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     public static let needsAccessibility = "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
 
+    /// Password manager windows on screen now (Quartz points), blacked out
+    /// with the password fields. Replaceable in tests.
+    var passwordManagerWindows: () -> [CGRect] = {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        return PasswordManagers.rects(list ?? []) { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+    }
+
+    /// The list read for the previous frame: it was current before this
+    /// frame's pixels were captured.
+    var lastPasswordManagerWindows: [CGRect] = []
+
+    /// The windows read before this frame was captured (the last read) and
+    /// now, after it arrived: a vault that opened or closed in between is
+    /// blacked out either way.
+    func hiddenWindows() -> [CGRect] {
+        guard options.hidePasswordManagers else { return [] }
+        let now = passwordManagerWindows()
+        defer { lastPasswordManagerWindows = now }
+        return lastPasswordManagerWindows + now
+    }
+
     /// The fields to mask, or nil when this frame is held.
     func maskFields(_ scope: SecureFieldMask.Scope) -> [CGRect]? {
         switch secureFields(scope) {
@@ -621,7 +646,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
             guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
+            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields + hiddenWindows(), width: width, height: height,
+                                      area: area)
             guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
             else { return }
@@ -631,7 +657,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             guard boundAlive(id) else { return }
         } else {
             guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
+            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields + hiddenWindows(), width: width, height: height,
+                                      area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }

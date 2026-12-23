@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo, black_out};
 use freefall_client_core::protocol::DisplayInfo;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -390,7 +390,9 @@ impl Capture for WinCapture {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
-            let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            let hide = plan.hidden_after_grab(probe::password_manager_windows);
+            black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
             return self.encode(img, None);
         };
         // Private mode: only the bound instance's own windows, each from its
@@ -441,7 +443,13 @@ impl Capture for WinCapture {
                 keep: *part,
             })
             .collect();
-        let img = frame::composite(plan.region, &layers);
+        let mut img = frame::composite(plan.region, &layers);
+        let hide = plan.hidden_after_grab(probe::password_manager_windows);
+        black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
         self.encode(img, Some(target))
+    }
+
+    fn password_manager_windows(&self) -> Vec<[f64; 4]> {
+        probe::password_manager_windows()
     }
 }

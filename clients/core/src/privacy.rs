@@ -63,6 +63,165 @@ pub struct CapturePlan {
     pub keep: Option<Vec<[f64; 4]>>,
     /// Private mode: number of the target's windows in the frame.
     pub windows: Option<u32>,
+    /// The visible parts of password manager windows (global points), read
+    /// before the grab: blacked out of the frame in both scopes, before
+    /// encoding. Empty when the user turned it off.
+    pub hide: Vec<[f64; 4]>,
+    /// Hiding is on: the backend reads the windows again right after it
+    /// grabs the pixels and blacks out both sets (one that opened during
+    /// the grab is covered too).
+    pub hide_password_managers: bool,
+}
+
+impl CapturePlan {
+    /// `plan.hide` plus what `now` (the list read after the grab) adds, inside the region.
+    pub fn hidden_after_grab(&self, now: impl FnOnce() -> Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+        let mut hide = self.hide.clone();
+        if self.hide_password_managers {
+            hide.extend(hidden_rects(&now(), self.region));
+        }
+        hide
+    }
+}
+
+/// Password managers and the system's password windows, by process name
+/// (the file name of the executable, case and punctuation ignored).
+pub const PASSWORD_MANAGER_APPS: &[&str] = &[
+    "1password",
+    "bitwarden",
+    "keepassxc",
+    "keepass",
+    "dashlane",
+    "lastpass",
+    "protonpass",
+    // Windows: the credential prompt (Windows Security).
+    "credentialuibroker",
+    // Linux: GNOME Passwords and Keys, its prompt, KDE Wallet Manager.
+    "seahorse",
+    "gcrprompter",
+    "kwalletmanager",
+];
+
+/// System password windows owned by a general process, by the exact window
+/// title (case and punctuation ignored), and only for these owners: Explorer
+/// shows Credential Manager, GNOME's Seahorse "Passwords and Keys", KDE's
+/// wallet daemon "KDE Wallet". A browser page with the same words in its
+/// title is not one.
+pub const PASSWORD_MANAGER_TITLES: &[(&str, &str)] = &[
+    ("explorer", "credentialmanager"),
+    ("seahorse", "passwordsandkeys"),
+    ("kwalletd", "kdewallet"),
+];
+
+fn squash(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a window belongs to a password manager: `exe` is the owner's
+/// executable path or name, `title` the window's title.
+pub fn is_password_manager(exe: &str, title: &str) -> bool {
+    let file = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file);
+    let app = squash(stem);
+    if !app.is_empty() && PASSWORD_MANAGER_APPS.iter().any(|m| app.starts_with(m)) {
+        return true;
+    }
+    let title = squash(title);
+    PASSWORD_MANAGER_TITLES
+        .iter()
+        .any(|(owner, t)| app.starts_with(owner) && title == *t)
+}
+
+/// The parts of `hide` inside `display`, for the plan.
+pub fn hidden_rects(hide: &[[f64; 4]], display: [f64; 4]) -> Vec<[f64; 4]> {
+    hide.iter().filter_map(|r| intersect(*r, display)).collect()
+}
+
+/// `rect` minus every rect in `above`: the part of a window that windows in
+/// front of it leave visible, as non-overlapping rects (empty when covered).
+pub fn visible_parts(rect: [f64; 4], above: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    let mut parts = vec![rect];
+    for hole in above {
+        let mut next = Vec::with_capacity(parts.len() + 3);
+        for p in parts {
+            let Some([hx, hy, hw, hh]) = intersect(p, *hole) else {
+                next.push(p);
+                continue;
+            };
+            let [x, y, w, h] = p;
+            // Above, below, then left and right of the hole within its rows.
+            if hy > y {
+                next.push([x, y, w, hy - y]);
+            }
+            if hy + hh < y + h {
+                next.push([x, hy + hh, w, y + h - (hy + hh)]);
+            }
+            if hx > x {
+                next.push([x, hy, hx - x, hh]);
+            }
+            if hx + hw < x + w {
+                next.push([hx + hw, hy, x + w - (hx + hw), hh]);
+            }
+        }
+        parts = next;
+    }
+    parts
+}
+
+/// Password manager windows in a list ordered front to back, each as the
+/// parts no window in front of it covers. `is_vault` names a password
+/// manager window, `covers` a window whose pixels hide what is behind it
+/// (on screen, opaque, captured); `rect` gives a window's rect.
+pub fn visible_vaults<W>(
+    front_to_back: &[W],
+    is_vault: impl Fn(&W) -> bool,
+    covers: impl Fn(&W) -> bool,
+    rect: impl Fn(&W) -> [f64; 4],
+) -> Vec<[f64; 4]> {
+    let mut out = Vec::new();
+    let mut above: Vec<[f64; 4]> = Vec::new();
+    for w in front_to_back {
+        if is_vault(w) {
+            out.extend(visible_parts(rect(w), &above));
+        }
+        if covers(w) {
+            above.push(rect(w));
+        }
+    }
+    out
+}
+
+/// Black out `hide` (global points) in a frame of `width` x `height` pixels
+/// that shows `region`; `bytes` pixels of `channels` bytes each, rows top
+/// first. Rounded outward, so no edge of a hidden window survives.
+pub fn black_out(pixels: &mut [u8], width: u32, height: u32, channels: usize, region: [f64; 4], hide: &[[f64; 4]]) {
+    if region[2] <= 0.0 || region[3] <= 0.0 {
+        return;
+    }
+    let sx = width as f64 / region[2];
+    let sy = height as f64 / region[3];
+    for r in hide {
+        let Some([x, y, w, h]) = intersect(*r, region) else {
+            continue;
+        };
+        let x0 = (((x - region[0]) * sx).floor().max(0.0) as usize).min(width as usize);
+        let y0 = (((y - region[1]) * sy).floor().max(0.0) as usize).min(height as usize);
+        let x1 = (((x + w - region[0]) * sx).ceil().max(0.0) as usize).min(width as usize);
+        let y1 = (((y + h - region[1]) * sy).ceil().max(0.0) as usize).min(height as usize);
+        for row in y0..y1 {
+            let start = (row * width as usize + x0) * channels;
+            let end = (row * width as usize + x1) * channels;
+            if let Some(line) = pixels.get_mut(start..end) {
+                line.fill(0);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +275,8 @@ pub fn plan_capture(
                 region: display_bounds,
                 keep: None,
                 windows: None,
+                hide: Vec::new(),
+                hide_password_managers: false,
             });
         }
         CaptureScope::Private { binding, .. } => *binding,
@@ -142,6 +303,8 @@ pub fn plan_capture(
         region,
         windows: Some(mine.len() as u32),
         keep: Some(mine),
+        hide: Vec::new(),
+        hide_password_managers: false,
     })
 }
 
@@ -431,7 +594,9 @@ mod tests {
             CapturePlan {
                 region: [0.0, 0.0, 1920.0, 1080.0],
                 keep: None,
-                windows: None
+                windows: None,
+                hide: Vec::new(),
+                hide_password_managers: false,
             }
         );
     }
@@ -659,6 +824,96 @@ mod tests {
         assert_eq!(
             frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }),
             None
+        );
+    }
+
+    #[test]
+    fn password_managers_are_known_by_process_name_or_system_title() {
+        for exe in [
+            r"C:\Program Files\1Password\app\8\1Password.exe",
+            r"C:\Program Files\Bitwarden\Bitwarden.exe",
+            r"C:\Program Files\KeePassXC\KeePassXC.exe",
+            r"C:\Program Files\KeePass Password Safe 2\KeePass.exe",
+            "Dashlane.exe",
+            "LastPass.exe",
+            r"C:\Program Files\Proton\Pass\Proton Pass.exe",
+            r"C:\Windows\System32\CredentialUIBroker.exe",
+            "/usr/bin/keepassxc",
+            "/opt/1Password/1password",
+            "/usr/bin/seahorse",
+            "/usr/libexec/gcr-prompter",
+            "/usr/bin/kwalletmanager5",
+        ] {
+            assert!(is_password_manager(exe, ""), "{exe}");
+        }
+        assert!(is_password_manager(r"C:\Windows\explorer.exe", "Credential Manager"));
+        assert!(is_password_manager("/usr/bin/kwalletd6", "KDE Wallet"));
+        for (exe, title) in [
+            (r"C:\Windows\System32\notepad.exe", "passwords.txt - Notepad"),
+            ("/usr/bin/FixtureApp", "FixtureApp"),
+            (r"C:\Program Files\Mozilla Firefox\firefox.exe", "Bitwarden blog"),
+            // The title rule is for the system's own windows, with the exact title.
+            (r"C:\Program Files\Mozilla Firefox\firefox.exe", "Credential Manager"),
+            (r"C:\Windows\explorer.exe", "Credential Manager tips"),
+            ("/usr/bin/FixtureApp", "Passwords and Keys"),
+            ("", ""),
+        ] {
+            assert!(!is_password_manager(exe, title), "{exe} {title}");
+        }
+    }
+
+    #[test]
+    fn only_the_visible_part_of_a_vault_is_hidden() {
+        let vault = [0.0, 0.0, 100.0, 100.0];
+        // Nothing in front: the whole window.
+        assert_eq!(visible_parts(vault, &[]), vec![vault]);
+        // A browser over its right half: the left half only.
+        assert_eq!(
+            visible_parts(vault, &[[50.0, -10.0, 200.0, 200.0]]),
+            vec![[0.0, 0.0, 50.0, 100.0]]
+        );
+        // Fully covered: nothing.
+        assert!(visible_parts(vault, &[[-1.0, -1.0, 102.0, 102.0]]).is_empty());
+        // A hole in the middle: four pieces that cover the rest exactly.
+        let parts = visible_parts(vault, &[[40.0, 40.0, 20.0, 20.0]]);
+        let area: f64 = parts.iter().map(|r| r[2] * r[3]).sum();
+        assert_eq!(area, 100.0 * 100.0 - 20.0 * 20.0);
+        assert!(parts.iter().all(|r| intersect(*r, [40.0, 40.0, 20.0, 20.0]).is_none()));
+    }
+
+    #[test]
+    fn a_vault_under_another_window_is_hidden_only_where_it_shows() {
+        // Front to back: a FixtureApp window (the Private-mode target, say),
+        // a 1Password window under it, a see-through overlay that covers nothing.
+        struct W(&'static str, [f64; 4], bool);
+        let list = [
+            W("FixtureApp", [100.0, 0.0, 400.0, 300.0], true),
+            W("overlay", [0.0, 0.0, 2000.0, 2000.0], false),
+            W("1Password", [0.0, 0.0, 300.0, 200.0], true),
+        ];
+        let hidden = visible_vaults(&list, |w| w.0 == "1Password", |w| w.2, |w| w.1);
+        assert_eq!(hidden, vec![[0.0, 0.0, 100.0, 200.0]]);
+    }
+
+    #[test]
+    fn black_out_clears_every_pixel_of_a_hidden_window() {
+        // A 4x2 RGB frame showing region (100, 50) 8x4 points: 2 points a pixel.
+        let mut px = vec![200u8; 4 * 2 * 3];
+        black_out(&mut px, 4, 2, 3, [100.0, 50.0, 8.0, 4.0], &[[103.0, 50.0, 2.0, 2.0]]);
+        // Points 103..105 are pixels 1 (from 1.5 down) to 3 (from 2.5 up), row 0 only.
+        let row0: Vec<u8> = px[..12].to_vec();
+        assert_eq!(row0, [200, 200, 200, 0, 0, 0, 0, 0, 0, 200, 200, 200]);
+        assert!(px[12..].iter().all(|&v| v == 200));
+        // Outside the region: nothing changes.
+        let mut px2 = vec![9u8; 4 * 2 * 4];
+        black_out(&mut px2, 4, 2, 4, [0.0, 0.0, 4.0, 2.0], &[[10.0, 10.0, 5.0, 5.0]]);
+        assert!(px2.iter().all(|&v| v == 9));
+        assert_eq!(
+            hidden_rects(
+                &[[-10.0, 0.0, 20.0, 5.0], [50.0, 50.0, 1.0, 1.0]],
+                [0.0, 0.0, 30.0, 30.0]
+            ),
+            vec![[0.0, 0.0, 10.0, 5.0]]
         );
     }
 }

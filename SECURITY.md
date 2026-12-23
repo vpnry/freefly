@@ -19,6 +19,6 @@ Please report privately to the maintainers (open a private security advisory on 
 ## What you should know
 
 - Screenshots of your screen are sent to the model provider you choose, and to the decision provider for risk and verification checks. Use a local server (`ollama:`, `lmstudio:`) if that is not acceptable.
-- `runs/*.jsonl` contains the prompts, typed text and model output. Keep it private.
-- Exclude apps from capture with `--exclude-app <bundle id>` (for example a password manager).
+- `runs/*.jsonl` contains the prompts and model output. Typed text (a password, a card number, any value Freefall types) is never written to it, nor to `tasks.sqlite`, `brain.log` or the app's `history.json`: only its length and a kind, such as `[typed 12 chars: password]`. Your requests are kept as you wrote them (a task runs again from its title), so a password you put in a request stays in it. Keep the logs private all the same.
+- Password manager desktop apps: the Mac app and the Windows and Linux (X11) clients black out the visible part of their windows in every frame they send, by default (list and exceptions in [docs/privacy.md](docs/privacy.md)). Browser extension popups are not covered, and neither is Linux Wayland. The command line (`freefall run`) on macOS leaves the same apps out of its ScreenCaptureKit capture; its `mss` fallback does not, and `--exclude-app <bundle id>` adds more apps.
 - Command line: grant Screen Recording, Accessibility and Input Monitoring only to the terminal you run it from. Mac app: grant Screen Recording, Accessibility and Microphone to Freefall itself (Input Monitoring only if macOS asks), not to a terminal.

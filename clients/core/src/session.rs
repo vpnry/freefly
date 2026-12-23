@@ -20,6 +20,7 @@ use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
+use crate::typed::without_typed_text;
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -36,6 +37,9 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// Black out password manager windows in every frame (on by default;
+    /// `--show-password-managers` turns it off).
+    pub hide_password_managers: bool,
 }
 
 impl ClientConfig {
@@ -48,6 +52,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            hide_password_managers: true,
         }
     }
 }
@@ -352,13 +357,18 @@ impl<T: Transport> Client<T> {
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
-        let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
+        let mut plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
                 self.log.push(format!("no frame: {why:?}"));
                 return Ok(false);
             }
         };
+        if self.cfg.hide_password_managers {
+            // Read before the grab; the backend reads again after it (CapturePlan::hidden_after_grab).
+            plan.hide = privacy::hidden_rects(&self.b.capture.password_manager_windows(), plan.region);
+            plan.hide_password_managers = true;
+        }
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
@@ -472,14 +482,18 @@ impl<T: Transport> Client<T> {
                 self.labels.push(l.label.clone());
             }
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Error(e) => self
+                .log
+                .push(without_typed_text(&format!("brain error {}: {}", e.code, e.message))),
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                // The summary is the line asked about: a typed value prints as its length.
+                self.log
+                    .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
                 self.send(
                     ev::CONFIRM_REPLY,
                     &ConfirmReply {

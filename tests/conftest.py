@@ -101,6 +101,18 @@ def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch
 
 
 @pytest.fixture(autouse=True)
+def _typed_values_per_test():
+    """Values a test typed are scrubbed from what the brain writes for the
+    rest of the process (typed_text.py): each test starts with none, so one
+    test's typed "Jev" does not change another's task titles."""
+    from freefall import typed_text
+
+    typed_text.forget_all()
+    yield
+    typed_text.forget_all()
+
+
+@pytest.fixture(autouse=True)
 def _acting_lock_per_test(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """A live brain takes the acting lock (safety/acting.py): each test gets
     its own, never the one in the real home folder."""

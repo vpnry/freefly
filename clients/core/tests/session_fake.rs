@@ -52,6 +52,14 @@ impl Brain {
 }
 
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
+    session_with(mode, private, |_| {})
+}
+
+fn session_with(
+    mode: Mode,
+    private: bool,
+    tweak: impl FnOnce(&mut ClientConfig),
+) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(private.then_some(APP));
     let mut cfg = ClientConfig::new("freefall-test/0.1");
@@ -63,6 +71,7 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
             name: "FixtureApp".into(),
         };
     }
+    tweak(&mut cfg);
     let mut brain = Brain(brain_end);
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
@@ -90,6 +99,45 @@ fn button(title: &str, rect: [i64; 4], enabled: bool) -> AxNode {
         rect,
         ..Default::default()
     }
+}
+
+#[test]
+fn password_manager_windows_are_hidden_from_every_frame_unless_turned_off() {
+    // A 1Password-like window over the FixtureApp window, and one off the display.
+    let vault = [200.0, 150.0, 300.0, 200.0];
+    for private in [false, true] {
+        let (mut c, mut brain, h) = session(Mode::DryRun, private);
+        h.password_managers
+            .borrow_mut()
+            .extend([vault, [5000.0, 0.0, 10.0, 10.0]]);
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        assert_eq!(h.plans.borrow().last().unwrap().hide, vec![vault], "private={private}");
+    }
+    let (mut c, mut brain, h) = session_with(Mode::DryRun, false, |cfg| cfg.hide_password_managers = false);
+    h.password_managers.borrow_mut().push(vault);
+    h.opens_during_grab.borrow_mut().push([0.0, 0.0, 50.0, 50.0]);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    assert!(h.plans.borrow().last().unwrap().hide.is_empty());
+    assert!(
+        h.hidden.borrow().last().unwrap().is_empty(),
+        "turned off: nothing read after the grab either"
+    );
+}
+
+#[test]
+fn a_password_manager_that_opens_during_the_grab_is_hidden_too() {
+    // The list is read before the grab and again after it: a window that
+    // came up in between is blacked out in this frame, not the next one.
+    let (vault, prompt) = ([200.0, 150.0, 300.0, 200.0], [600.0, 100.0, 200.0, 120.0]);
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    h.password_managers.borrow_mut().push(vault);
+    h.opens_during_grab.borrow_mut().push(prompt);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    assert_eq!(h.plans.borrow().last().unwrap().hide, vec![vault]);
+    assert_eq!(*h.hidden.borrow().last().unwrap(), vec![vault, vault, prompt]);
 }
 
 #[test]
