@@ -80,11 +80,17 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// Every tree read fails with this error while it is set (a timeout, a
+    /// dead AT-SPI bus).
+    pub fail: Rc<RefCell<Option<String>>>,
 }
 
 impl Accessibility for FakeAccessibility {
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
+        if let Some(e) = self.fail.borrow().clone() {
+            return Err(e);
+        }
         Ok(self.tree.borrow().clone())
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -180,6 +186,7 @@ pub struct FakeHandles {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub ax_fail: Rc<RefCell<Option<String>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -208,6 +215,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
+        ax_fail: ax.fail.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

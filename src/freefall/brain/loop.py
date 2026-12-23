@@ -124,8 +124,18 @@ BACKGROUND_OPENED = (
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
-# "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField", "field", "combobox"}
+# "field", "combobox" and "password" (a password field, listed by role and
+# frame only): the roles the Rust clients (Windows, Linux) report.
+TEXT_ROLES = {
+    "AXTextField",
+    "AXTextArea",
+    "AXSearchField",
+    "AXComboBox",
+    "AXSecureTextField",
+    "field",
+    "combobox",
+    "password",
+}
 # A client refused a line with `secure_field`: the focus is a password field,
 # or the client could not read it (it fails closed).
 SECURE_FOCUS_REASON = "always asks: credentials: the focused field is a password field, or could not be read"

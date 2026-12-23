@@ -248,7 +248,13 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     assert_eq!(
         table.iter().filter(|e| e.role == "field").count(),
         1,
-        "the password field is never listed: {table:?}"
+        "the password field is not listed as a plain field: {table:?}"
+    );
+    let pw: Vec<_> = table.iter().filter(|e| e.role == "password").collect();
+    assert_eq!(pw.len(), 1, "the password field is listed by role: {table:?}");
+    assert!(
+        pw[0].title.is_none() && pw[0].label.is_none() && pw[0].id.is_none() && pw[0].value.is_none(),
+        "the password field is listed by role and frame only: {table:?}"
     );
     std::fs::write(
         &script,

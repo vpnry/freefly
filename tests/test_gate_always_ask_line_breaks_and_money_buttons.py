@@ -1,14 +1,15 @@
-"""Review of the always-ask rule (credentials, signatures and payments
-always ask).
+"""The always-ask rule (credentials, signatures and payments always ask):
+line breaks inside a typed line, money buttons, and editors' text areas.
 
-A. A line break, then more text, in one typed line: Enter in a single-line
+1. A line break, then more text, in one typed line: Enter in a single-line
    field (Email) moves focus to the next one (a required password field) and
    the rest lands there. It asks like a Tab, unless the field is a text area
    or document, where a line break stays in it.
-B. 30 money buttons the payment list missed (Renew, Top up, Choose plan,
+2. 30 money buttons the payment list missed (Renew, Top up, Choose plan,
    Place bid ...) ask with confirmations off; their everyday neighbours, and
-   a review's 83 everyday lines (test_gate_always_ask_round3.py), do not.
-E. Tab or a line break in an editor's own text area (a document app, a code
+   the 83 everyday lines from outside (test_gate_always_ask_everyday_and_focus.py),
+   do not.
+3. Tab or a line break in an editor's own text area (a document app, a code
    editor's editor) inserts a tab or a new line: it does not leave the field.
 
 Confirmations are off in the brain's own config here, and the tests check
@@ -16,6 +17,7 @@ it took effect. No real model, screen or key.
 """
 
 import asyncio
+import json
 
 import pytest
 
@@ -37,8 +39,21 @@ def _host(request, monkeypatch):
     as_brain_host(monkeypatch, platform or "macos")
 
 
+_runner: asyncio.Runner | None = None
+
+
+@pytest.fixture(autouse=True)
+def _one_loop_per_test():
+    """Every run() in a test shares one event loop: each loop opens a socket
+    pair, two loopback TCP ports on Windows (tests/loopback_pairs.py)."""
+    global _runner
+    with asyncio.Runner() as _runner:
+        yield
+    _runner = None
+
+
 def run(coro):
-    return asyncio.run(coro)
+    return _runner.run(coro)
 
 
 def gate(platform, asked=None, answer=True):
@@ -121,7 +136,7 @@ LETTERS = [
 @pytest.mark.parametrize("platform", ["windows", "linux"])
 @pytest.mark.parametrize("text", LETTERS)
 def test_windows_and_linux_fields_take_multi_line_text_when_nothing_sensitive_is_on_screen(platform, text):
-    """Found in review: a Windows Edit control and a Linux text
+    """A Windows Edit control and a Linux text
     or entry come through as role "field", multi-line or not, so a letter or
     code typed into one asked with confirmations off while main did not.
     There, the line break rule asks only when the screen names credentials
@@ -166,7 +181,7 @@ def test_text_ending_in_a_line_break_follows_the_switch(platform):
 
 
 def test_login_with_a_line_break_in_one_typed_line_asks(monkeypatch):
-    """A review's scenario, with confirmations off in the brain's config
+    """A login, with confirmations off in the brain's config
     (checked): click Email, then type the email, Enter, the password and
     Enter in one line. It asks; a no never reaches the client."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
@@ -189,6 +204,53 @@ def test_login_with_a_line_break_in_one_typed_line_asks(monkeypatch):
             assert out[0].endswith("(ok)") and "denied" in out[1], out
 
     run(go())
+
+
+async def _next(ws, *kinds):
+    """The first event of one of `kinds`: (type, data)."""
+    async with asyncio.timeout(3):
+        while True:
+            event = json.loads(await ws.recv())
+            if event["type"] in kinds:
+                return event["type"], event["data"]
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+def test_a_windows_or_linux_login_whose_only_credential_cue_is_the_password_field_asks(platform, monkeypatch):
+    """Email, a password field and Continue, nothing else: the password row
+    (role "password", frame only, as the Windows and Linux clients list it)
+    is the only thing that names credentials, and a typed line that breaks
+    and goes on there asks with confirmations off. Without that row (the
+    clients used to drop password fields) the same line ran unasked."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+    typed = r'type "sam@example.com\nhunter2\n"'
+    email = element(platform, 2, "field", "Email")
+    password = dict(n=1, role="password", x=4, y=10, w=40, h=6)
+    cont = element(platform, 3, "button", "Continue")
+
+    async def go(els):
+        async with _client(platform) as (ws, s):
+            assert s.confirmations is False
+            await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=["click 20 21", typed]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 20 21"
+            await ack(ws, c)
+            kind, nxt = await _next(ws, "confirm.request", "computer.commands")
+            if kind == "confirm.request":
+                assert nxt["summary"].startswith(typed), nxt
+                await send(ws, "confirm.reply", confirm_id=nxt["confirm_id"], approved=False)
+                out = await work
+                assert out[0].endswith("(ok)") and "denied" in out[1], out
+                return "asked"
+            assert nxt["cmds"][0]["line"] == typed
+            await ack(ws, nxt["cmds"][0])
+            await work
+            return "typed"
+
+    assert run(go([password, email, cont])) == "asked"
+    assert run(go([email, cont])) == "typed", "the gap the password row closes"
 
 
 # ---------------------------------------------------------- B. money buttons
@@ -282,7 +344,7 @@ def test_money_neighbours_are_not_payments(platform, word):
 @pytest.mark.parametrize("name", ["Tip amount", "Plan name", "Reserve date", "Bid notes", "Offer code"])
 def test_fields_named_with_money_words_take_no_payment(platform, name):
     # A field is typed into, not pressed: "Top up" or "Renew" in its name buys
-    # nothing (found in review, a field named Rent).
+    # nothing (a field named Rent, say).
     p = platform
     asked = []
     v = verdict(gate(p, asked=asked), line('type #1 "x"', element(p, 1, "field", name)))

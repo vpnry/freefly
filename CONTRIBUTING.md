@@ -56,6 +56,17 @@ timeout on every job, no `continue-on-error`. A test that cannot pass on
 Windows yet is skipped by name in `tests/conftest.py` with its reason and
 issue, never the whole job.
 
+A test that runs over 2 minutes stops pytest with every thread's traceback
+(`tests/hang_guard.py`), so a hang fails its job fast instead of at the job's
+time limit. A test that needs longer says so with
+`@pytest.mark.timeout_s(seconds)`; `FREEFALL_TEST_TIMEOUT_S=0` turns the limit
+off for a debugger. On Windows each asyncio event loop opens
+two loopback TCP ports, which stay taken for minutes after the loop closes:
+in a test that makes many calls, share one loop (`asyncio.Runner`, as in
+`tests/test_gate_always_ask.py`) rather than an `asyncio.run` per call.
+`tests/conftest.py` also makes those ports close at once on Windows
+(`tests/loopback_pairs.py`).
+
 
 ## How we review contributions
 

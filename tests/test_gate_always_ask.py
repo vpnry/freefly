@@ -43,8 +43,22 @@ def _host(request, monkeypatch):
     as_brain_host(monkeypatch, platform or "macos")
 
 
+_runner: asyncio.Runner | None = None
+
+
+@pytest.fixture(autouse=True)
+def _one_loop_per_test():
+    """Every run() in a test shares one event loop. Each loop opens a socket
+    pair, two loopback TCP ports on Windows (tests/loopback_pairs.py), and an
+    asyncio.run per call made about 18,000 of them in this file alone."""
+    global _runner
+    with asyncio.Runner() as _runner:
+        yield
+    _runner = None
+
+
 def run(coro):
-    return asyncio.run(coro)
+    return _runner.run(coro)
 
 
 def el(platform, n, kind, title, **kw):
@@ -172,7 +186,7 @@ def test_sends_deletes_and_neighbours_still_follow_the_switch(platform):
         assert v.action == "allow" and not v.force and asked == [], (text, v)
 
 
-# Purchases ask like payments (a follow-up in review): Buy,
+# Purchases ask like payments: Buy,
 # Place order and Checkout and their close variants, in English and in the
 # other languages of the offline check.
 PURCHASE_WORDS = [
@@ -446,7 +460,7 @@ def test_always_ask_category_words():
         assert cat(safe) == "", safe
 
 
-# ------------------------- review of the rule: the points it raised
+# ------------------------------------- more names the first lists missed
 # Purchases the first list missed: subscriptions, trials, upgrades, rentals,
 # donations, bookings, PayPal, transfers with an amount and price-only
 # buttons, in English and other languages; card fields by their other names.
@@ -531,7 +545,7 @@ def test_more_names_ask_with_confirmations_off(platform, word, category):
     p = platform
     kind = "field" if category != "payment" or word in MORE_PURCHASES[-7:] else "button"
     # A weak name (an expiry date, Firma, Initials) asks on a card form or a
-    # signing page; here the task says so (tests/test_gate_always_ask_round3.py
+    # signing page; here the task says so (tests/test_gate_always_ask_everyday_and_focus.py
     # checks the screen and the dialog, and that alone it does not ask).
     task = {"payment": "Task: pay with my card", "signature": "Task: sign the lease"}.get(category, "")
     for text, els, kw in [
@@ -797,7 +811,7 @@ def test_reordering_a_list_is_not_a_purchase(platform):
         assert v.action == "allow" and asked == [], (name, v)
 
 
-# A later review: more purchases and card fields, and
+# More purchases and card fields, and
 # names that must not ask.
 REVIEW_PURCHASES = [
     "Try free for 7 days",
@@ -850,7 +864,7 @@ REVIEW_NOT_PURCHASES = [
 def test_review_purchases_ask(platform, word):
     p = platform
     # Upgrade and a free trial buy only as something you press: a field so
-    # named takes no card (found in review, a field named Rent).
+    # named takes no card (a field named Rent, say).
     press_only = word in ("Try free for 7 days", "Upgrade")
     typed = [] if press_only else [('type #2 "4111"', [el(p, 2, "field", word)], {})]
     for text, els, kw in [
@@ -879,3 +893,144 @@ def test_review_false_asks_are_gone(platform, word):
     asked = []
     v = verdict(gate(platform, asked=asked), line("press #2", el(platform, 2, "button", word)))
     assert v.action == "allow" and not v.force and asked == [], (word, v)
+
+
+# ------------------------------- Windows and Linux: password rows and focus
+# The Rust clients (UIA IsPassword, AT-SPI password text) list a password
+# field as `{"role": "password"}` with its frame only, and refuse to type
+# into one without `confirmed` (`secure_field`), like the macOS client.
+RUST_PLATFORMS = ("windows", "linux")
+
+
+def _rust_secure_table(platform):
+    return [
+        dict(n=1, role="password", x=4, y=10, w=40, h=6),
+        el(platform, 2, "field", "Email"),
+        el(platform, 3, "button", "Continue"),
+    ]
+
+
+def test_rust_secure_rows_carry_role_and_frame_only():
+    t = parse_table(
+        dict(
+            table="t1",
+            frame_seq=1,
+            frame=[128, 96],
+            elements=[dict(n=1, role="password", x=4, y=10, w=40, h=6, title="Password", value="hunter2")],
+        )
+    )
+    assert t.get(1) == dict(role="password", x=4, y=10, w=40, h=6)
+    assert "hunter2" not in "\n".join(t.lines()) and "Password" not in "\n".join(t.lines())
+    assert gate_mod.secure_field(t.get(1)) and gate_mod.text_field(t.get(1))
+
+
+@pytest.mark.parametrize("platform", RUST_PLATFORMS)
+def test_rust_login_flow_asks_with_confirmations_off(monkeypatch, platform):
+    """Click the password row, type, press Return, with confirmations off on
+    Windows and Linux: the click runs unasked (it only focuses), the typing
+    and the Return each ask and go to the client with `confirmed` after a
+    yes. Typing into the Email field next to it runs unasked."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+
+    async def go():
+        async with _client(platform) as (ws, s):
+            assert s.confirmations is False
+            els = _rust_secure_table(platform)
+            await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=["click 20 21", 'type "sam"']))
+            for expected in ("click 20 21", 'type "sam"'):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == expected and "confirmed" not in c, c  # Email: unasked
+                await ack(ws, c)
+            assert all(r.endswith("(ok)") for r in await work)
+            work = asyncio.create_task(s.call("act", lines=["click 20 12", 'type "hunter2"', "press return"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 20 12" and "confirmed" not in c  # the click only focuses
+            await ack(ws, c)
+            for expected in ('type "hunter2"', "press return"):
+                q = await until(ws, "confirm.request")
+                assert "always asks: credentials" in q["summary"] and "password field" in q["summary"], q
+                await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == expected and c.get("confirmed") is True, c
+                await ack(ws, c)
+            assert all(r.endswith("(ok)") for r in await work)
+
+    run(go())
+
+
+@pytest.mark.parametrize("platform", RUST_PLATFORMS)
+def test_rust_login_flow_no_stops_it(monkeypatch, platform):
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+
+    async def go():
+        async with _client(platform) as (ws, s):
+            els = _rust_secure_table(platform)
+            await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=["click 20 12", 'type "hunter2"', "press return"]))
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            q = await until(ws, "confirm.request")
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            out = await work
+            assert "denied" in out[1] and len(out) == 2, out  # Return never ran
+
+    run(go())
+
+
+@pytest.mark.parametrize("platform", RUST_PLATFORMS)
+@pytest.mark.parametrize("approve", [True, False])
+def test_rust_type_into_the_password_row_asks(monkeypatch, platform, approve):
+    """`type #1` into the password row asks with confirmations off and goes
+    to the client with `confirmed` after a yes (the client refuses it
+    without)."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+
+    async def go():
+        async with _client(platform) as (ws, s):
+            els = _rust_secure_table(platform)
+            await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=['type #1 "hunter2"']))
+            q = await until(ws, "confirm.request")
+            assert "always asks: credentials" in q["summary"], q
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approve)
+            if approve:
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == 'type #1 "hunter2"' and c.get("confirmed") is True, c
+                assert c["element"] == {"table": "t1", "n": 1}
+                await ack(ws, c)
+                assert (await work)[0].endswith("(ok)")
+            else:
+                assert "denied" in (await work)[0]
+
+    run(go())
+
+
+@pytest.mark.parametrize("platform", RUST_PLATFORMS)
+def test_rust_client_refusal_on_a_password_field_asks_then_resends(monkeypatch, platform):
+    """The field got focus some way the brain cannot name (Tab, autofocus):
+    the Windows or Linux client refuses the `type` with `secure_field`, the
+    brain asks with confirmations off and sends it again with `confirmed`."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+
+    async def go():
+        async with _client(platform) as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=['type "hunter2"']))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'type "hunter2"' and "confirmed" not in c
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")],
+            )
+            q = await until(ws, "confirm.request")
+            assert "always asks: credentials" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'type "hunter2"' and c.get("confirmed") is True
+            await ack(ws, c)
+            assert (await work) == ['type "hunter2" (ok)']
+
+    run(go())

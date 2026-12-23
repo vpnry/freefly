@@ -12,6 +12,18 @@ import sys
 
 import pytest
 
+import loopback_pairs
+from hang_guard import pytest_configure, pytest_enter_pdb, pytest_runtest_protocol, pytest_unconfigure
+
+# A test that runs over 2 minutes (or its timeout_s mark) stops the run with
+# every thread's traceback (tests/hang_guard.py).
+__all__ = ["pytest_configure", "pytest_enter_pdb", "pytest_runtest_protocol", "pytest_unconfigure"]
+
+# Windows: asyncio's loopback TCP pairs close with a reset, so thousands of
+# event loops cannot use up the loopback ports (tests/loopback_pairs.py).
+if sys.platform == "win32":
+    loopback_pairs.install()
+
 ISSUE = "issue #63"
 
 POSIX_UID = "the ChatGPT plan provider calls os.getuid, so it cannot run on Windows"

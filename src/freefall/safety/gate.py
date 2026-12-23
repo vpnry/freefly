@@ -1930,8 +1930,8 @@ def split_name(text: str) -> str:
 
 
 # Roles of a password field: macOS AXSecureTextField (role or subrole, as the
-# client reports the focused field), AT-SPI "password text" on Linux, and a
-# UIA field with IsPassword ("secure") on Windows.
+# client reports the focused field), and "password" in the Windows (UIA
+# IsPassword) and Linux (AT-SPI password text) clients' element tables.
 SECURE_ROLES = ("secure", "password")
 
 
@@ -2106,6 +2106,7 @@ TEXT_FIELD_ROLES = {
     "AXSecureTextField",
     "field",
     "combobox",
+    "password",
 }
 
 

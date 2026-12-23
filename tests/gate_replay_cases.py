@@ -12,8 +12,8 @@ must-ask lines of tests/test_gate_always_ask.py and a grid like its
 only-tightens test, on macOS, Windows and Linux, with confirmations on and
 off and decider scores 0 and 4. `scripts/gate_replay.py` records what the
 gate of a given source tree answers for each into
-tests/fixtures/gate_replay.json (main and two earlier heads of this change);
-tests/test_gate_always_ask_round3.py checks the gate now against them.
+tests/fixtures/gate_replay.json (main and two earlier recorded gates);
+tests/test_gate_always_ask_everyday_and_focus.py checks the gate now against them.
 
 Only APIs main already has are used here (parse_line, parse_table,
 SafetyGate.assess with context, under and targets), so the same cases run
@@ -209,7 +209,7 @@ OURS_EVERYDAY = [
 
 # Weak names: an expiry date, Firma (also "company") and Initials ask only
 # when the screen, the dialog or the task says it is a card, a payment or a
-# signature (tests/test_gate_always_ask_round3.py).
+# signature (tests/test_gate_always_ask_everyday_and_focus.py).
 WEAK_NAMES = {"payment": ["Expiration date", "Expiry date", "Link expiration"], "signature": ["Firma", "Initials"]}
 
 

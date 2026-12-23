@@ -1,4 +1,4 @@
-"""The deny patterns stay linear on adversarial input (review of #321).
+"""The deny patterns stay linear on adversarial input.
 
 Every prefix with every unit of clients/brain/gate/tests/fixtures/backtracking.json
 (pieces of each alternative of the deny patterns) is repeated n times and to
@@ -16,6 +16,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from freefall.safety import gate as g
 
@@ -143,6 +145,9 @@ def _sweep(say) -> None:
     say("done")
 
 
+# The sweep takes about 2 minutes on a fast machine and limits each case
+# itself (CASE_S, STALL_S above), so the run's 2 minute limit does not fit it.
+@pytest.mark.timeout_s(900)
 def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
     child = subprocess.Popen(
         [sys.executable, __file__],
