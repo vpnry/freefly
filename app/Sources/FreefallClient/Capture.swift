@@ -4,7 +4,7 @@ import CoreMedia
 import Foundation
 import FreefallCore
 import ImageIO
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 /// One encoded screen frame, ready for the wire.
@@ -180,11 +180,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try await s.startCapture()
         stream = s
         lastRegionCheck = clock.now()
-        queue.async { [self] in
-            snapshotFilter = filter
-            lastCallback = clock.now()
-            if !stopped { startWatchdog() }
-        }
+        beginWatchdog(filter: filter)
         if stopped { stop() }  // stop() raced the asynchronous start
     }
 
@@ -449,7 +445,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 let me = ProcessInfo.processInfo.processIdentifier
                 let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
                 try? await s.updateContentFilter(filter)
-                self.queue.async { self.snapshotFilter = filter }  // quiet-stream snapshots see the same windows
+                self.setSnapshotFilter(filter)  // quiet-stream snapshots see the same windows
             }
         }
     }
@@ -488,7 +484,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func wireMaskLog() {
         SecureFieldMask.shared.onLog = { [weak self] in self?.onLog?($0) }
     }
-    public static let needsAccessibility = "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
+    public static let needsAccessibility = accessibilityMessage(page: ControlPermission.page())
+
+    /// Names the page that holds the switch on this macOS: Device Control and
+    /// Data Access on 27.0 to 27.2, not Accessibility (public #1582, #1595).
+    static func accessibilityMessage(page: String) -> String {
+        "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > \(page)."
+    }
 
     /// Password manager windows on screen now (Quartz points), blacked out
     /// with the password fields. Replaceable in tests.
@@ -595,6 +597,18 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.process(pb, status: nil, displayTime: nil, captured: asked)
             }
         }
+    }
+
+    private func beginWatchdog(filter: SCContentFilter) {
+        queue.async { [self] in
+            snapshotFilter = filter
+            lastCallback = clock.now()
+            if !stopped { startWatchdog() }
+        }
+    }
+
+    private func setSnapshotFilter(_ filter: SCContentFilter) {
+        queue.async { self.snapshotFilter = filter }
     }
 
     func startWatchdog() {

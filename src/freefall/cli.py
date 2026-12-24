@@ -488,6 +488,15 @@ PERM_PANES = {
 }
 
 
+def _pane_label(label: str, mac: tuple[int, int] | None) -> str:
+    """The page System Settings shows for `label` on this macOS. On 27.0 to
+    27.2 there is no Privacy & Security > Accessibility row: the switch is
+    under Device Control and Data Access (public #1582, #1595)."""
+    if label == "Accessibility" and app_status.opens_device_control(mac):
+        return app_status.DEVICE_CONTROL_PAGE
+    return label
+
+
 def _host_app() -> str:
     """Plain name of the app that owns this terminal's permissions."""
     term = os.environ.get("TERM_PROGRAM", "")
@@ -509,6 +518,7 @@ def doctor_fixes(
     host_app: str = "your terminal app",
     app: tuple[str | None, bool | None] = (None, None),
     app_installed: bool = False,
+    mac: tuple[int, int] | None = None,
 ) -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix.
 
@@ -518,8 +528,11 @@ def doctor_fixes(
 
     `app_installed`: Freefall.app is on this Mac. The terminal's permissions
     are then not fixes (they only matter for `freefall run` in this terminal, and
-    turning them on does nothing for the app); see terminal_permission_fixes."""
-    fixes: list[str] = [] if app_installed else terminal_permission_fixes(perms, host_app)
+    turning them on does nothing for the app); see terminal_permission_fixes.
+
+    `mac` is the macOS (major, minor) that picks the Settings page names;
+    None means this Mac's own."""
+    fixes: list[str] = [] if app_installed else terminal_permission_fixes(perms, host_app, mac)
     _model_fixes(fixes, key_vendors, local_up, cfg, app)
     return fixes
 
@@ -540,9 +553,12 @@ def all_good_line(has_app: bool, terminal_ready: bool) -> str:
     return line
 
 
-def terminal_permission_fixes(perms: list[tuple[str, str, str]], host_app: str) -> list[str]:
+def terminal_permission_fixes(
+    perms: list[tuple[str, str, str]], host_app: str, mac: tuple[int, int] | None = None
+) -> list[str]:
     """Fixes for the permissions of the app that runs this terminal."""
     fixes: list[str] = []
+    mac = mac or app_status.mac_version()
     for name, status, _why in perms:
         if name == "Microphone":
             if status == "DENIED":
@@ -554,6 +570,7 @@ def terminal_permission_fixes(perms: list[tuple[str, str, str]], host_app: str) 
         if status == "ok" or name not in PERM_PANES:
             continue
         pane, label, effect = PERM_PANES[name]
+        label = _pane_label(label, mac)
         fixes.append(
             f"{name} is off, so {effect} Open System Settings > Privacy & Security > {label}, turn on "
             f"{host_app}, then quit and reopen it. Shortcut: "
