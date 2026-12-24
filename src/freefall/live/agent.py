@@ -366,7 +366,7 @@ class LiveAgent:
         self._audio_counts = _AudioCounts() if log_sessions else None
 
     def _flush_user_transcript(self) -> None:
-        if self._user_dirty and self.user_text.strip() and hasattr(self.s, "log_user_turn"):
+        if getattr(self, "_user_dirty", False) and self.user_text.strip() and hasattr(self.s, "log_user_turn"):
             self.s.log_user_turn(self.user_text.strip(), source="live", provider=self.backend.name)
             self._user_dirty = False
 
